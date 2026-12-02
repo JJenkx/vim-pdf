@@ -82,7 +82,8 @@ export class MupdfEngine implements PdfEngine {
 			p.destroy();
 		}
 		const outline: OutlineEntry[] = [];
-		const walk = (items: MuPDF.OutlineItem[] | null | undefined, depth: number) => {
+		type Item = NonNullable<ReturnType<MuPDF.Document["loadOutline"]>>[number];
+		const walk = (items: Item[] | null | undefined, depth: number) => {
 			for (const it of items ?? []) {
 				let page = typeof it.page === 'number' ? it.page : -1;
 				if (page < 0 && it.uri) {

@@ -121,22 +121,15 @@ export class RenderPool {
 		}, 300);
 	}
 
-	/** Queue a render. Re-submitting the same key updates priority instead of duplicating. */
+	/** Queue a render. Callers must not submit a key that is already queued; use reprioritize. */
 	render(key: string, hash: string, req: RenderRequest, prio: number, dist = 0): Promise<ImageBitmap | null> {
-		const old = this.byKey.get(key);
-		if (old && old.gen === this.generation) {
-			old.prio = Math.min(old.prio, prio);
-			old.dist = Math.min(old.dist, dist);
-			return new Promise((resolve) => {
-				const prev = old.resolve;
-				old.resolve = (b) => {
-					prev(b);
-					// Only one caller may own the bitmap; later callers get null.
-					resolve(null);
-				};
-			});
-		}
 		return new Promise((resolve) => {
+			const old = this.byKey.get(key);
+			if (old) {
+				// Shouldn't happen; keep the newer request and release the older caller.
+				old.resolve(null);
+				this.queue.splice(this.queue.indexOf(old), 1);
+			}
 			const job: Job = { key, hash, req, prio, dist, gen: this.generation, resolve };
 			this.byKey.set(key, job);
 			this.queue.push(job);
@@ -144,10 +137,32 @@ export class RenderPool {
 		});
 	}
 
-	/** Start a new generation: drop everything queued (running jobs finish). */
-	bump() {
+	/** Raise the priority of a queued job. Returns false if it isn't queued. */
+	reprioritize(key: string, prio: number, dist: number): boolean {
+		const j = this.byKey.get(key);
+		if (!j) return false;
+		j.prio = Math.min(j.prio, prio);
+		j.dist = Math.min(j.dist, dist);
+		return true;
+	}
+
+	/**
+	 * Start a new generation: drop everything queued except jobs `keep` accepts, which
+	 * move to the new generation. Jobs already running finish; their result is discarded.
+	 */
+	bump(keep?: (key: string) => boolean) {
 		this.generation++;
-		this.dropAll();
+		const kept: Job[] = [];
+		for (const j of this.queue) {
+			if (keep?.(j.key)) {
+				j.gen = this.generation;
+				kept.push(j);
+			} else {
+				this.byKey.delete(j.key);
+				j.resolve(null);
+			}
+		}
+		this.queue = kept;
 	}
 
 	private dropAll() {
