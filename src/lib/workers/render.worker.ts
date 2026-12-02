@@ -3,7 +3,8 @@
 // into an OffscreenCanvas and transfers ImageBitmaps (zero-copy) to the main thread.
 import { loadMupdf, MupdfEngine } from '../engine/mupdf-adapter';
 import type { FromRender, ToRender } from './protocol';
-import { readDocBytes } from '../storage/opfs';
+import { readDocSource } from '../storage/opfs';
+import { STREAM_THRESHOLD } from '../engine/types';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -13,7 +14,7 @@ let openPassword: string | undefined;
 const queue: ToRender[] = [];
 let ready: Promise<void> | null = null;
 /** File reads started as soon as an open request arrives, overlapping MuPDF's startup. */
-const prefetched = new Map<string, Promise<ArrayBuffer | null>>();
+const prefetched = new Map<string, Promise<ArrayBuffer | Blob | null>>();
 
 // The first OPFS access in a fresh worker is slow (~250 ms in Chromium); start it now,
 // in parallel with compiling MuPDF.
@@ -25,7 +26,7 @@ function post(msg: FromRender, transfer: Transferable[] = []) {
 
 async function ensureOpen(hash: string, password?: string) {
 	if (openHash === hash && engine && password === undefined) return { ok: true as const };
-	const bytes = await (prefetched.get(hash) ?? readDocBytes(hash));
+	const bytes = await (prefetched.get(hash) ?? readDocSource(hash, STREAM_THRESHOLD));
 	prefetched.delete(hash);
 	if (!bytes) return { ok: false as const, reason: 'missing' as const };
 	const r = engine!.open(bytes, password ?? (openHash === hash ? openPassword : undefined));
@@ -108,7 +109,7 @@ self.onmessage = (ev: MessageEvent<ToRender>) => {
 		void pump();
 		return;
 	}
-	if (m.t === 'open' && openHash !== m.hash && !prefetched.has(m.hash)) prefetched.set(m.hash, readDocBytes(m.hash));
+	if (m.t === 'open' && openHash !== m.hash && !prefetched.has(m.hash)) prefetched.set(m.hash, readDocSource(m.hash, STREAM_THRESHOLD));
 	queue.push(m);
 	void pump();
 };

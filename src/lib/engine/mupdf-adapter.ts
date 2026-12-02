@@ -25,6 +25,70 @@ export async function loadMupdf(wasmUrl: string): Promise<Mu> {
 	return await import('mupdf');
 }
 
+/**
+ * Synchronous, block-cached reads from a Blob (an OPFS file snapshot) for MuPDF's
+ * stream interface. FileReaderSync exists in dedicated workers in every browser, so a
+ * worker never needs the whole file in memory.
+ */
+class BlobReader {
+	private static BLOCK = 256 * 1024;
+	private static MAX_BLOCKS = 64; // 16 MB per worker
+	private blocks = new Map<number, Uint8Array>();
+	private reader = new FileReaderSync();
+
+	constructor(private blob: Blob) {}
+
+	fileSize() {
+		return this.blob.size;
+	}
+
+	private block(i: number): Uint8Array {
+		let b = this.blocks.get(i);
+		if (b) {
+			this.blocks.delete(i);
+			this.blocks.set(i, b);
+			return b;
+		}
+		const start = i * BlobReader.BLOCK;
+		b = new Uint8Array(this.reader.readAsArrayBuffer(this.blob.slice(start, start + BlobReader.BLOCK)));
+		this.blocks.set(i, b);
+		if (this.blocks.size > BlobReader.MAX_BLOCKS) this.blocks.delete(this.blocks.keys().next().value!);
+		return b;
+	}
+
+	read(memory: Uint8Array, offset: number, length: number, position: number): number {
+		const size = this.blob.size;
+		if (position >= size) return 0;
+		const end = Math.min(size, position + length);
+		let at = position;
+		while (at < end) {
+			const bi = Math.floor(at / BlobReader.BLOCK);
+			const b = this.block(bi);
+			const from = at - bi * BlobReader.BLOCK;
+			const n = Math.min(b.length - from, end - at);
+			if (n <= 0) break;
+			memory.set(b.subarray(from, from + n), offset + (at - position));
+			at += n;
+		}
+		return at - position;
+	}
+
+	close() {
+		this.blocks.clear();
+	}
+}
+
+/** Light grey page for pages the engine can't read. */
+function placeholder(req: RenderRequest, size: PageSize) {
+	const rot = ((req.rotation % 360) + 360) % 360;
+	const fw = Math.max(1, Math.round((rot % 180 ? size.h : size.w) * req.scale));
+	const fh = Math.max(1, Math.round((rot % 180 ? size.w : size.h) * req.scale));
+	const width = req.tile ? Math.max(1, Math.min(Math.ceil(req.tile.w), fw - Math.floor(req.tile.x))) : fw;
+	const height = req.tile ? Math.max(1, Math.min(Math.ceil(req.tile.h), fh - Math.floor(req.tile.y))) : fh;
+	const pixels = new Uint8ClampedArray(width * height * 4).fill(222);
+	return { width, height, pixels };
+}
+
 export class MupdfEngine implements PdfEngine {
 	readonly capabilities: EngineCapabilities = {
 		embedAnnotations: true,
@@ -37,10 +101,11 @@ export class MupdfEngine implements PdfEngine {
 
 	constructor(private mu: Mu) {}
 
-	open(bytes: ArrayBuffer, password?: string): OpenResult {
+	open(source: ArrayBuffer | Blob, password?: string): OpenResult {
 		this.close();
 		try {
-			const doc = this.mu.Document.openDocument(bytes, 'application/pdf');
+			const from = source instanceof Blob ? new this.mu.Stream(new BlobReader(source)) : source;
+			const doc = this.mu.Document.openDocument(from, 'application/pdf');
 			if (doc.needsPassword()) {
 				if (!password || !doc.authenticatePassword(password)) {
 					doc.destroy();
@@ -75,11 +140,20 @@ export class MupdfEngine implements PdfEngine {
 		if (!doc) throw new Error('no document');
 		const pageCount = doc.countPages();
 		const sizes: PageSize[] = new Array(pageCount);
+		const broken: number[] = [];
+		let last: PageSize = { w: 612, h: 792 };
 		for (let i = 0; i < pageCount; i++) {
-			const p = doc.loadPage(i);
-			const [x0, y0, x1, y1] = p.getBounds();
-			sizes[i] = { w: x1 - x0, h: y1 - y0 };
-			p.destroy();
+			try {
+				const p = doc.loadPage(i);
+				const [x0, y0, x1, y1] = p.getBounds();
+				p.destroy();
+				if (!(x1 - x0 > 0 && y1 - y0 > 0)) throw new Error('empty page box');
+				sizes[i] = last = { w: x1 - x0, h: y1 - y0 };
+			} catch {
+				// A malformed page shouldn't stop the book from opening: borrow a neighbour's size.
+				broken.push(i);
+				sizes[i] = last;
+			}
 		}
 		const outline: OutlineEntry[] = [];
 		type Item = NonNullable<ReturnType<MuPDF.Document["loadOutline"]>>[number];
@@ -109,10 +183,28 @@ export class MupdfEngine implements PdfEngine {
 		} catch {
 			title = undefined;
 		}
-		return { pageCount, sizes, outline, title };
+		return { pageCount, sizes, broken, outline, title };
 	}
 
 	render(req: RenderRequest) {
+		try {
+			return this.renderPage(req);
+		} catch (e) {
+			if (!this.doc) throw e;
+			return placeholder(req, this.sizeHint(req.page));
+		}
+	}
+
+	private sizeHint(i: number): PageSize {
+		try {
+			const [x0, y0, x1, y1] = this.page(i).getBounds();
+			return { w: x1 - x0, h: y1 - y0 };
+		} catch {
+			return { w: 612, h: 792 };
+		}
+	}
+
+	private renderPage(req: RenderRequest) {
 		const mu = this.mu;
 		const page = this.page(req.page);
 		const [bx0, by0, bx1, by1] = page.getBounds();
@@ -153,7 +245,13 @@ export class MupdfEngine implements PdfEngine {
 		const doc = this.doc;
 		if (!doc) return [];
 		const out: LinkInfo[] = [];
-		for (const l of this.page(pageIndex).getLinks()) {
+		let links;
+		try {
+			links = this.page(pageIndex).getLinks();
+		} catch {
+			return [];
+		}
+		for (const l of links) {
 			const [x0, y0, x1, y1] = l.getBounds();
 			const uri = l.getURI();
 			let page = -1;

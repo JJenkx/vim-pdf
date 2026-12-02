@@ -110,7 +110,8 @@ export default defineConfig({
 		sourcemap: true,
 	},
 	test: {
-		include: ['tests/unit/**/*.test.ts'],
+		// CORPUS=<dir of PDFs> adds the real-world corpus check (slow; files are only read).
+		include: ['tests/unit/**/*.test.ts', ...(process.env.CORPUS ? ['tests/corpus/**/*.test.ts'] : [])],
 		environment: 'node',
 	},
 });

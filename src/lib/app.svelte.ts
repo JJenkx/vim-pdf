@@ -741,6 +741,7 @@ export class AppController {
 		if (file.type && file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
 			return this.flash(`Not a PDF: ${file.name}`);
 		}
+		if (file.size === 0) return this.flash(`${file.name} is empty (0 bytes)`);
 		this.loading = true;
 		this.flash(`Opening ${file.name}…`, 60000);
 		const r = await this.hashFile(file);
@@ -810,6 +811,10 @@ export class AppController {
 		this.marks = await listMarks(hash);
 		this.loading = false;
 		this.message = '';
+		if (res.info?.broken.length) {
+			const b = res.info.broken;
+			this.flash(`${b.length} page${b.length > 1 ? 's' : ''} could not be read (shown grey): ${b.slice(0, 5).map((p) => p + 1).join(', ')}${b.length > 5 ? '…' : ''}`, 8000);
+		}
 		this.lastJumpMs = performance.now() - t0;
 	}
 

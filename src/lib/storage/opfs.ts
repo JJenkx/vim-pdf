@@ -15,10 +15,12 @@ export async function docHandle(hash: string, create = false): Promise<FileSyste
 	}
 }
 
-export async function readDocBytes(hash: string): Promise<ArrayBuffer | null> {
+/** Whole bytes for small files; the File itself (read on demand) for large ones. */
+export async function readDocSource(hash: string, streamAbove: number): Promise<ArrayBuffer | Blob | null> {
 	const h = await docHandle(hash);
 	if (!h) return null;
-	return (await h.getFile()).arrayBuffer();
+	const f = await h.getFile();
+	return f.size > streamAbove ? f : f.arrayBuffer();
 }
 
 export async function storedSize(hash: string): Promise<number> {

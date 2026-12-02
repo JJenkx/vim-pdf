@@ -28,6 +28,8 @@ export interface LinkInfo {
 export interface DocInfo {
 	pageCount: number;
 	sizes: PageSize[];
+	/** Pages the engine could not read (malformed); they render as placeholders. */
+	broken: number[];
 	outline: OutlineEntry[];
 	title?: string;
 }
@@ -53,9 +55,13 @@ export type OpenResult =
 	| { ok: true }
 	| { ok: false; reason: 'password' | 'error'; message?: string };
 
+/** Files larger than this are read on demand instead of loaded whole into each worker. */
+export const STREAM_THRESHOLD = 64 * 1024 * 1024;
+
 export interface PdfEngine {
 	readonly capabilities: EngineCapabilities;
-	open(bytes: ArrayBuffer, password?: string): OpenResult;
+	/** Open from bytes, or from a Blob read on demand (large files; workers only). */
+	open(source: ArrayBuffer | Blob, password?: string): OpenResult;
 	info(): DocInfo;
 	/** Renders RGBA pixels (opaque, white background). */
 	render(req: RenderRequest): { width: number; height: number; pixels: Uint8ClampedArray };
