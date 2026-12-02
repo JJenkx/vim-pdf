@@ -20,7 +20,7 @@ async function run(page: Page, command: string) {
 const scroller = (page: Page) => page.locator('.vp-scroller');
 
 test('presentation mode shows one page per screen and pages with j/k', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await open(page, 'paper.pdf', 24);
 	await page.keyboard.press('F5');
 	await expect(page.locator('.status .modes')).toContainText('presentation');
@@ -41,7 +41,7 @@ test('presentation mode shows one page per screen and pages with j/k', async ({ 
 });
 
 test('smart fit uses the text box, and ^ / $ align with its edges', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await open(page, 'paper.pdf', 24);
 	const zoom = async () => parseInt((await page.getByTestId('zoom').textContent())!, 10);
 	const plain = await zoom();
@@ -64,7 +64,7 @@ test('smart fit uses the text box, and ^ / $ align with its edges', async ({ pag
 });
 
 test('Home asks for a page number; Shift-Space and Ctrl-U scroll up', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await open(page, 'paper.pdf', 24);
 	await page.keyboard.press('Home');
 	const input = page.getByRole('spinbutton');
@@ -81,7 +81,7 @@ test('Home asks for a page number; Shift-Space and Ctrl-U scroll up', async ({ p
 });
 
 test('drag-and-drop and paste open files', async ({ page, browserName }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await expect(page.getByRole('heading', { name: 'Vim PDF' })).toBeVisible();
 	const b64 = readFileSync(fixture('second.pdf')).toString('base64');
 	await page.evaluate((data) => {
@@ -108,7 +108,7 @@ test('drag-and-drop and paste open files', async ({ page, browserName }) => {
 });
 
 test('close keeps the document in the library; delete removes it after confirmation', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await open(page, 'second.pdf', 6);
 	await open(page, 'paper.pdf', 24);
 	await page.keyboard.press('Space');
@@ -144,7 +144,7 @@ test('close keeps the document in the library; delete removes it after confirmat
 });
 
 test('status bar and scroll bar toggles', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await open(page, 'paper.pdf', 24);
 	await run(page, 'toggle_statusbar');
 	await expect(page.locator('footer.status')).toHaveCount(0);
@@ -160,7 +160,7 @@ test.describe('Safari', () => {
 			'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
 	});
 	test('warns on first run and keeps a banner in a tab', async ({ page }) => {
-		await page.goto('/');
+		await page.goto('./');
 		const dlg = page.getByRole('alertdialog', { name: 'Safari may delete your library' });
 		await expect(dlg).toBeVisible();
 		await page.getByRole('button', { name: 'I understand' }).click();

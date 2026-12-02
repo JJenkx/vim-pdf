@@ -2,7 +2,8 @@
 // Budgets fail the run on Chromium (Chrome/Edge are the target); Firefox and WebKit
 // are measured and reported only. Results go to test-results/bench-<browser>.json.
 import { expect, test, type Page } from '@playwright/test';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 test.skip(!process.env.BENCH, 'set BENCH=1 to run the benchmarks');
@@ -44,7 +45,7 @@ test('performance budgets', async ({ page, browserName }) => {
 	const results: Result[] = [];
 	const add = (name: string, ms: number, budget: number) => results.push({ name, ms: Math.round(ms * 10) / 10, budget });
 
-	await page.goto('/');
+	await page.goto('./');
 	await page.waitForFunction(() => navigator.serviceWorker?.controller != null, null, { timeout: 15_000 });
 
 	// Open a new 50 MB file: hash, copy into OPFS, first page sharp.
@@ -150,8 +151,27 @@ test('performance budgets', async ({ page, browserName }) => {
 	for (const r of results) console.log(`  ${r.ms <= r.budget ? 'ok  ' : 'OVER'} ${r.name}: ${r.ms} ms [≤ ${r.budget}]`);
 	if (mem) console.log(`  JS heap: ${(mem / 1024 / 1024).toFixed(0)} MB (canvas and GPU memory not included)`);
 
+	// Regressions against a stored baseline (BENCH_BASELINE=<dir holding bench-<browser>.json>,
+	// from an earlier run on the same hardware). A result regresses when it is more than 10%
+	// slower and more than 3 ms slower: below that, timer and frame jitter dominate.
+	const regressions: string[] = [];
+	const baseFile = process.env.BENCH_BASELINE ? join(process.env.BENCH_BASELINE, `bench-${browserName}.json`) : '';
+	if (baseFile && existsSync(baseFile)) {
+		const base = JSON.parse(readFileSync(baseFile, 'utf8')) as { results: { name: string; ms: number }[] };
+		for (const r of results) {
+			const b = base.results.find((x) => x.name === r.name);
+			if (!b || !(b.ms > 0)) continue;
+			const pct = ((r.ms - b.ms) / b.ms) * 100;
+			const regressed = !(r.ms <= b.ms * 1.1 || r.ms - b.ms <= 3);
+			console.log(`  ${regressed ? 'SLOWER' : 'same  '} ${r.name}: ${b.ms} → ${r.ms} ms (${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%)`);
+			if (regressed) regressions.push(`${r.name}: ${b.ms} → ${r.ms} ms`);
+		}
+	} else if (baseFile) console.log(`  no baseline at ${baseFile}`);
+
+	// Budgets apply to Chrome and Edge; other browsers are measured and reported only.
 	if (browserName === 'chromium') {
 		const over = results.filter((r) => !(r.ms <= r.budget));
 		expect(over, 'budgets exceeded on Chromium').toEqual([]);
+		expect(regressions, 'regressions of more than 10% against the baseline').toEqual([]);
 	}
 });

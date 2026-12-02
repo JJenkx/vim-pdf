@@ -26,7 +26,7 @@ for (const path of books) {
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(String(e)));
 		page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-		await page.goto('/');
+		await page.goto('./');
 		const t0 = Date.now();
 		await page.locator('input.file-input').setInputFiles(path);
 		await expect(page.getByTestId('page')).toHaveText(/^1 \/ \d+$/, { timeout: 240_000 });

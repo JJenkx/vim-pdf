@@ -26,6 +26,11 @@ test('Chromium sees an installable app that handles .pdf files', async ({ browse
 		expect(url).toMatch(/manifest\.webmanifest$/);
 		const manifest = await (await page.request.get(url)).json();
 		expect(manifest.display).toBe('standalone');
+		// Start URL, scope and the file handler's action all sit at the app's base path.
+		const basePath = new URL(baseURL!).pathname;
+		expect(new URL(manifest.start_url, url).pathname).toBe(basePath);
+		expect(new URL(manifest.scope, url).pathname).toBe(basePath);
+		expect(new URL(manifest.file_handlers[0].action, url).pathname).toBe(basePath);
 		expect(manifest.launch_handler).toEqual({ client_mode: 'focus-existing' });
 		expect(manifest.file_handlers[0].accept).toEqual({ 'application/pdf': ['.pdf'] });
 	} finally {
@@ -35,7 +40,7 @@ test('Chromium sees an installable app that handles .pdf files', async ({ browse
 });
 
 test('works offline after the first load, with the library intact', async ({ page, context }) => {
-	await page.goto('/');
+	await page.goto('./');
 	await page.waitForFunction(() => navigator.serviceWorker?.controller != null, null, { timeout: 15_000 });
 	await page.locator('input.file-input').setInputFiles(fixture('paper.pdf'));
 	await expect(page.getByTestId('page')).toHaveText('1 / 24');

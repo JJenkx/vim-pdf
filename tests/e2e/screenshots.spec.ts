@@ -6,7 +6,7 @@ const dir = process.env.SHOTS!;
 test.skip(!dir, 'set SHOTS=<dir> to capture screenshots');
 test('screenshots', async ({ page, browserName }) => {
 	const shot = (n: string) => page.screenshot({ path: `${dir}/${browserName}-${n}.png` });
-	await page.goto('/');
+	await page.goto('./');
 	await page.waitForTimeout(500);
 	await shot('1-empty');
 	await page.locator('input.file-input').setInputFiles(fx('paper.pdf'));

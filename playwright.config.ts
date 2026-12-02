@@ -1,5 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
+// The app's base path (VITE_BASE, e.g. /vim-pdf/ on GitHub Pages); tests navigate to './'.
+const base = process.env.VITE_BASE ?? '/';
+
 // HEADED=1 runs real browser windows. CHROMIUM_PATH points at a system Chromium/Chrome
 // (otherwise Playwright's bundled build is used). WebKit runs when WEBKIT=1 (CI).
 export default defineConfig({
@@ -11,11 +14,11 @@ export default defineConfig({
 	reporter: [['list']],
 	webServer: {
 		command: 'npx vite preview --port 4173 --strictPort',
-		url: 'http://localhost:4173',
+		url: `http://localhost:4173${base}`,
 		reuseExistingServer: true,
 	},
 	use: {
-		baseURL: 'http://localhost:4173',
+		baseURL: `http://localhost:4173${base}`,
 		headless: !process.env.HEADED,
 		viewport: { width: 1280, height: 860 },
 		trace: 'retain-on-failure',

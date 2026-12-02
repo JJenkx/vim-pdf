@@ -22,7 +22,7 @@ async function start(page: Page): Promise<Probe> {
 			console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`);
 		});
 	});
-	await page.goto('/');
+	await page.goto('./');
 	await expect(page.getByRole('heading', { name: 'Vim PDF' })).toBeVisible();
 	return probe;
 }
@@ -282,8 +282,12 @@ test('privacy: only the app’s own files are requested, and workers cannot reac
 	const foreign = probe.requests.filter((u) => !u.startsWith(origin) && !u.startsWith('blob:') && !u.startsWith('data:'));
 	expect(foreign).toEqual([]);
 	// No request may carry document data: only static app files are fetched.
+	const base = (process.env.VITE_BASE ?? '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const allowed = new RegExp(
+		`^${base}(|index\\.html|assets/.+|icon[-\\w]*\\.(svg|png)|manifest\\.webmanifest|sw\\.js|workbox-[\\w]+\\.js|registerSW\\.js)$`,
+	);
 	for (const u of probe.requests.filter((x) => x.startsWith(origin))) {
-		expect(new URL(u).pathname).toMatch(/^\/(|index\.html|assets\/.+|icon[-\w]*\.(svg|png)|manifest\.webmanifest|sw\.js|workbox-[\w]+\.js|registerSW\.js)$/);
+		expect(new URL(u).pathname).toMatch(allowed);
 	}
 	// Every worker runs under the page's policy: a network request from inside is blocked.
 	const workers = page.workers();
