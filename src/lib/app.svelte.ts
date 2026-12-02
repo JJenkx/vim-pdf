@@ -8,6 +8,7 @@ import gridKeys from './keys/grid.config?raw';
 import { COMMANDS, laterLabel } from './commands/registry';
 import type { OutlineEntry } from './engine/types';
 import { fuzzyFilter } from './fuzzy';
+import { titleLookup } from './util';
 import {
 	DEFAULT_PREFS,
 	defaultPrefsText,
@@ -25,7 +26,9 @@ import {
 	getConfig,
 	getDoc,
 	getMark,
+	listBookmarks,
 	listDocs,
+	listHighlights,
 	listMarks,
 	pushHistory,
 	putConfig,
@@ -33,6 +36,7 @@ import {
 	setMark,
 	updateDoc,
 	type DocRecord,
+	type HighlightRecord,
 	type MarkRecord,
 } from './storage/db';
 import { deleteDoc, storageEstimate } from './storage/opfs';
@@ -42,6 +46,8 @@ import { RenderPool } from './workers/pool';
 import { TextClient, type TextProgress } from './workers/text-client';
 import { PageTextCache } from './text/page-cache';
 import { Search, type SearchKind } from './features/search.svelte';
+import { Selection } from './features/selection.svelte';
+import { Annotations } from './features/annotations.svelte';
 import type { PageMark } from './viewer/viewer';
 import type { FromHash, ToHash } from './workers/protocol';
 import { spawnWorker } from './workers/spawn';
@@ -72,6 +78,7 @@ export type Panel =
 			title: string;
 			placeholder: string;
 			input: 'text' | 'number' | 'password';
+			initial?: string;
 			onSubmit: (value: string) => void;
 	  }
 	| { kind: 'config'; name: string; text: string; readonly: boolean; issues: ConfigIssue[] }
@@ -125,6 +132,8 @@ export class AppController {
 	storage: { usage: number; quota: number } | null = $state.raw(null);
 	lastJumpMs = $state(0);
 	grid = $state(false);
+	/** Mouse selections become highlights at once (toggle_select_highlight). */
+	selectHighlight = $state(false);
 	textProgress: TextProgress | null = $state.raw(null);
 
 	// ---- non-reactive internals
@@ -134,6 +143,8 @@ export class AppController {
 	/** Character boxes of recently used pages (selection, highlights, matches). */
 	readonly chars = new PageTextCache(() => this.text);
 	readonly search = new Search(this);
+	readonly selection = new Selection(this);
+	readonly notes = new Annotations(this);
 	engine: KeyEngine;
 	private hashWorker: Worker | null = null;
 	// Plain Map on purpose: pending worker replies are not view state.
@@ -156,6 +167,8 @@ export class AppController {
 		this.engine.onEscape = () => {
 			this.closePanel();
 			this.search.hide();
+			if (this.selection.active) this.selection.clear();
+			this.notes.select(null);
 		};
 		this.search.chapterRange = () => this.chapterRange();
 	}
@@ -195,14 +208,28 @@ export class AppController {
 			if (p.hash === this.hash) this.textProgress = p;
 		};
 		this.chars.onLoad = (p) => this.viewer?.refreshMarks([p]);
-		this.viewer.scroller.addEventListener('click', (e) => {
+		const sc = this.viewer.scroller;
+		sc.addEventListener('click', (e) => {
 			const v = this.viewer;
-			if (!v?.grid) return;
-			const pt = v.pointAt(e.clientX, e.clientY);
-			if (!pt) return;
-			// Click outlines a page; a second click on it opens it in one column.
-			if (v.focus === pt.page && e.detail >= 2) v.setGrid(false);
-			else v.setFocus(pt.page);
+			const pt = v?.pointAt(e.clientX, e.clientY);
+			if (!v || !pt) return;
+			if (v.grid) {
+				// Click outlines a page; a second click on it opens it in one column.
+				if (v.focus === pt.page && e.detail >= 2) v.setGrid(false);
+				else v.setFocus(pt.page);
+				return;
+			}
+			// A plain click on a highlight selects it (for delete_highlight and retyping).
+			if (!this.selection.active) this.notes.select(this.notes.highlightAt(pt));
+		});
+		sc.addEventListener('mousedown', (e) => void this.selection.down(e));
+		window.addEventListener('mousemove', (e) => void this.selection.move(e));
+		window.addEventListener('mouseup', () => this.selection.up());
+		// The browser's own copy (Ctrl-C with no binding, the menu) copies the selection too.
+		document.addEventListener('copy', (e) => {
+			if (this.panel.kind !== 'none' || !this.selection.text) return;
+			e.clipboardData?.setData('text/plain', this.selection.text);
+			e.preventDefault();
 		});
 		host.addEventListener('mousemove', (e) => {
 			const r = this.viewer!.scroller.getBoundingClientRect();
@@ -226,6 +253,7 @@ export class AppController {
 		await this.loadConfig();
 		performance.mark('vimpdf:interactive');
 		this.dark = this.prefs.default_dark_mode;
+		this.selectHighlight = this.prefs.select_highlight;
 		this.statusbar = this.prefs.should_show_status_bar;
 		await this.applyPendingPositions();
 		this.docs = await listDocs();
@@ -496,6 +524,53 @@ export class AppController {
 			case 'next_item':
 				this.search.step(n);
 				break;
+			case 'copy':
+				void this.copyCmd();
+				break;
+			case 'add_highlight':
+				if (symbol) this.addHighlightCmd(symbol.toLowerCase());
+				break;
+			case 'delete_highlight':
+				this.deleteHighlightCmd();
+				break;
+			case 'goto_highlight':
+				void this.listHighlightsPicker(false);
+				break;
+			case 'goto_highlight_g':
+				void this.listHighlightsPicker(true);
+				break;
+			case 'goto_next_highlight':
+				this.stepHighlight(1);
+				break;
+			case 'goto_prev_highlight':
+				this.stepHighlight(-1);
+				break;
+			case 'goto_next_highlight_of_type':
+				if (symbol) this.stepHighlight(1, symbol.toLowerCase());
+				break;
+			case 'goto_prev_highlight_of_type':
+				if (symbol) this.stepHighlight(-1, symbol.toLowerCase());
+				break;
+			case 'toggle_select_highlight':
+				this.selectHighlight = !this.selectHighlight;
+				this.flash(
+					this.selectHighlight
+						? `Select to highlight: on (type ${this.prefs.select_highlight_type})`
+						: 'Select to highlight: off',
+				);
+				break;
+			case 'add_bookmark':
+				this.promptBookmark();
+				break;
+			case 'delete_bookmark':
+				this.deleteBookmarkCmd();
+				break;
+			case 'goto_bookmark':
+				void this.listBookmarksPicker(false);
+				break;
+			case 'goto_bookmark_g':
+				void this.listBookmarksPicker(true);
+				break;
 			case 'previous_item':
 				this.search.step(-n);
 				break;
@@ -708,7 +783,142 @@ export class AppController {
 
 	/** Everything drawn over a page. */
 	private marksFor(page: number): PageMark[] {
-		return this.search.marks(page);
+		return [...this.notes.marks(page), ...this.search.marks(page), ...this.selection.marks(page)];
+	}
+
+	/** Selection host: a mouse selection finished. */
+	onSelected() {
+		if (!this.selectHighlight) return;
+		void this.highlightSelection(this.prefs.select_highlight_type);
+	}
+
+	private async highlightSelection(type: string) {
+		const spans = this.selection.spans();
+		const h = await this.notes.addHighlight(spans, type);
+		this.selection.clear();
+		if (h) this.flash(`Highlighted (${type}): ${clip(h.text, 60)}`);
+		else this.flash('Nothing to highlight here (no text under the selection)');
+	}
+
+	// ================================================================ highlights and bookmarks
+
+	private addHighlightCmd(type: string) {
+		if (this.selection.active) return void this.highlightSelection(type);
+		const cur = this.notes.current;
+		if (cur != null) {
+			void this.notes.setType(cur, type).then(() => this.flash(`Highlight type changed to ${type}`));
+			return;
+		}
+		this.flash('Select text with the mouse first, then press h and a letter');
+	}
+
+	private deleteHighlightCmd() {
+		let id = this.notes.current;
+		if (id == null && this.mouse.x >= 0 && this.viewer) {
+			const r = this.viewer.scroller.getBoundingClientRect();
+			const pt = this.viewer.pointAt(r.left + this.mouse.x, r.top + this.mouse.y);
+			id = (pt && this.notes.highlightAt(pt)?.id) ?? null;
+		}
+		if (id == null) return this.flash('Click a highlight (or jump to one) first');
+		void this.notes.deleteHighlight(id).then(() => this.flash('Highlight deleted'));
+	}
+
+	private stepHighlight(dir: 1 | -1, type?: string) {
+		const h = this.notes.step(dir, type);
+		if (!h) return this.flash(type ? `No highlights of type ${type}` : 'No highlights in this document');
+		this.recordJump();
+		this.notes.reveal(h);
+	}
+
+	private async listHighlightsPicker(all: boolean) {
+		const list = all ? await listHighlights() : this.notes.highlights;
+		if (!list.length) return this.flash(all ? 'No highlights yet' : 'No highlights in this document');
+		const titleOf = titleLookup(this.docs);
+		const items: PickItem[] = list.map((h) => ({
+			id: String(h.id),
+			label: h.text || '(no text)',
+			detail: `${h.type}${all ? ` · ${titleOf(h.hash) ?? 'unknown document'}` : ''}`,
+			hint: String((h.rects[0]?.page ?? 0) + 1),
+		}));
+		this.panel = {
+			kind: 'picker',
+			title: all ? 'Highlights in every document' : 'Highlights',
+			placeholder: 'Filter highlights',
+			items,
+			onPick: (it) => {
+				this.closePanel();
+				const h = list.find((x) => String(x.id) === it.id);
+				if (h) void this.gotoHighlight(h);
+			},
+		};
+	}
+
+	async gotoHighlight(h: HighlightRecord) {
+		const first = h.rects[0];
+		if (!first) return;
+		if (h.hash !== this.hash) {
+			await this.openHash(h.hash, { position: { page: first.page, x: 0, y: first.r[1] - 60 } });
+		} else this.recordJump();
+		const local = this.notes.highlights.find((x) => x.id === h.id);
+		if (local) this.notes.reveal(local);
+	}
+
+	private promptBookmark() {
+		const v = this.viewer!;
+		const position = v.position;
+		this.panel = {
+			kind: 'prompt',
+			title: `Bookmark on page ${position.page + 1}`,
+			placeholder: 'Bookmark text',
+			input: 'text',
+			initial: this.selection.text ? clip(this.selection.text, 200) : '',
+			onSubmit: (text) => {
+				this.closePanel();
+				const t = text.trim();
+				if (!t) return this.flash('Empty bookmark not added');
+				void this.notes.addBookmark(t, position).then(() => this.flash(`Bookmarked: ${clip(t, 60)}`));
+			},
+		};
+	}
+
+	private deleteBookmarkCmd() {
+		const b = this.notes.nearestBookmark(this.viewer!.position);
+		if (!b?.id) return this.flash('No bookmarks in this document');
+		void this.notes.deleteBookmark(b.id).then(() => this.flash(`Deleted bookmark: ${clip(b.text, 60)} (page ${b.position.page + 1})`));
+	}
+
+	private async listBookmarksPicker(all: boolean) {
+		const list = all ? await listBookmarks() : this.notes.bookmarks;
+		if (!list.length) return this.flash(all ? 'No bookmarks yet' : 'No bookmarks in this document');
+		const titleOf = titleLookup(this.docs);
+		const sorted = [...list].sort((a, b) => (a.hash === b.hash ? a.position.page - b.position.page || a.position.y - b.position.y : 0));
+		this.panel = {
+			kind: 'picker',
+			title: all ? 'Bookmarks in every document' : 'Bookmarks',
+			placeholder: 'Filter bookmarks',
+			items: sorted.map((b) => ({
+				id: String(b.id),
+				label: b.text,
+				detail: all ? (titleOf(b.hash) ?? 'unknown document') : undefined,
+				hint: String(b.position.page + 1),
+			})),
+			onPick: (it) => {
+				this.closePanel();
+				const b = sorted.find((x) => String(x.id) === it.id);
+				if (!b) return;
+				if (b.hash !== this.hash) void this.openHash(b.hash, { position: b.position });
+				else this.jump(() => this.viewer!.goto(b.position));
+			},
+		};
+	}
+
+	private async copyCmd() {
+		try {
+			if (await this.selection.copy()) this.flash(`Copied ${this.selection.text.length} characters`);
+			else this.flash('Nothing selected');
+		} catch {
+			this.flash('The browser refused clipboard access');
+		}
 	}
 
 	// ================================================================ panels
@@ -933,6 +1143,8 @@ export class AppController {
 		this.chars.clear();
 		this.search.clear();
 		this.textProgress = null;
+		this.selection.clear();
+		this.notes.reset();
 		this.hash = hash;
 		this.title = info.title || info.fileName;
 		this.outline = info.outline ?? [];
@@ -943,6 +1155,7 @@ export class AppController {
 		this.pageCount = info.pageCount;
 		this.docs = await listDocs();
 		this.marks = await listMarks(hash);
+		await this.notes.load(hash);
 		this.loading = false;
 		this.message = '';
 		if (res.info?.broken.length) {
@@ -973,6 +1186,8 @@ export class AppController {
 		this.chars.clear();
 		this.search.clear();
 		this.textProgress = null;
+		this.selection.clear();
+		this.notes.reset();
 		this.viewer?.clear();
 		this.hash = '';
 		this.title = '';
@@ -1049,6 +1264,11 @@ const PREFS_TEMPLATE = `# prefs_user.config — one "<name> <value>" per line.
 # Run the "prefs" command to see every preference with its default.
 # which_key_delay 300
 `;
+
+/** Shorten text for a status message. */
+export function clip(s: string, n: number): string {
+	return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+}
 
 export function fmtBytes(n: number): string {
 	if (n < 1024) return `${n} B`;

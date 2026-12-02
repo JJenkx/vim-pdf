@@ -48,7 +48,7 @@ export interface HighlightRecord {
 	type: string;
 	spans: TextSpan[];
 	/** Rectangles per page, x0 y0 x1 y1 in points from the page's top-left (unrotated). */
-	rects: { page: number; r: number[] }[];
+	rects: { page: number; r: [number, number, number, number] }[];
 	text: string;
 	created: number;
 }
@@ -232,6 +232,10 @@ export async function addHighlight(rec: HighlightRecord): Promise<number> {
 export async function listHighlights(hash?: string): Promise<HighlightRecord[]> {
 	const d = await db();
 	return hash ? d.getAllFromIndex('highlights', 'hash', hash) : d.getAll('highlights');
+}
+
+export async function putHighlight(rec: HighlightRecord) {
+	await (await db()).put('highlights', rec);
 }
 
 export async function deleteHighlight(id: number) {

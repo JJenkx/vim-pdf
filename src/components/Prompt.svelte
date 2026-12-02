@@ -6,16 +6,20 @@
 		title,
 		placeholder,
 		input,
+		initial = '',
 		onSubmit,
 	}: {
 		app: AppController;
 		title: string;
 		placeholder: string;
 		input: 'text' | 'number' | 'password';
+		initial?: string;
 		onSubmit: (v: string) => void;
 	} = $props();
 
-	let value = $state('');
+	// The initial value seeds the field once; typing owns it after that.
+	// svelte-ignore state_referenced_locally
+	let value = $state(initial);
 
 	function onKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') app.closePanel();
@@ -37,7 +41,10 @@
 				bind:value
 				onkeydown={onKeydown}
 				autocomplete="off"
-				{@attach (el) => el.focus()}
+				{@attach (el) => {
+					el.focus();
+					el.select();
+				}}
 			/>
 		</label>
 	</div>

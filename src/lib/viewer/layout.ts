@@ -125,8 +125,9 @@ export function visibleRange(l: Layout, y0: number, y1: number): [number, number
 export function positionFromScroll(l: Layout, scrollTop: number, scrollLeft: number, viewportWidth: number): Position {
 	let row = rowAt(l, scrollTop);
 	// In the gap below a row: the position belongs to the next one (small negative y),
-	// so "top of page N" is recorded as page N.
-	if (row + 1 < l.rowTops.length && scrollTop >= l.rowTops[row] + l.rowHeights[row]) row++;
+	// so "top of page N" is recorded as page N. One pixel of tolerance: browsers round
+	// scrollTop, which can land a hair above the gap.
+	if (row + 1 < l.rowTops.length && scrollTop >= l.rowTops[row] + l.rowHeights[row] - 1) row++;
 	const page = row * l.cols;
 	return {
 		page,

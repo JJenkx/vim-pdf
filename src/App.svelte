@@ -111,7 +111,14 @@
 	{#if app.panel.kind === 'picker'}
 		<Picker {app} title={app.panel.title} placeholder={app.panel.placeholder} initial={app.panel.selected ?? 0} />
 	{:else if app.panel.kind === 'prompt'}
-		<Prompt {app} title={app.panel.title} placeholder={app.panel.placeholder} input={app.panel.input} onSubmit={app.panel.onSubmit} />
+		<Prompt
+			{app}
+			title={app.panel.title}
+			placeholder={app.panel.placeholder}
+			input={app.panel.input}
+			initial={app.panel.initial}
+			onSubmit={app.panel.onSubmit}
+		/>
 	{:else if app.panel.kind === 'confirm'}
 		<Confirm {app} text={app.panel.text} onYes={app.panel.onYes} />
 	{:else if app.panel.kind === 'search'}
