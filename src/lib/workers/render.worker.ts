@@ -1,0 +1,106 @@
+/// <reference lib="webworker" />
+// Render worker: loads MuPDF, opens the document from OPFS, renders pages or tiles
+// into an OffscreenCanvas and transfers ImageBitmaps (zero-copy) to the main thread.
+import { loadMupdf, MupdfEngine } from '../engine/mupdf-adapter';
+import type { FromRender, ToRender } from './protocol';
+import { readDocBytes } from '../storage/opfs';
+
+declare const self: DedicatedWorkerGlobalScope;
+
+let engine: MupdfEngine | null = null;
+let openHash: string | null = null;
+let openPassword: string | undefined;
+const queue: ToRender[] = [];
+let ready: Promise<void> | null = null;
+
+function post(msg: FromRender, transfer: Transferable[] = []) {
+	self.postMessage(msg, transfer);
+}
+
+async function ensureOpen(hash: string, password?: string) {
+	if (openHash === hash && engine && password === undefined) return { ok: true as const };
+	const bytes = await readDocBytes(hash);
+	if (!bytes) return { ok: false as const, reason: 'missing' as const };
+	const r = engine!.open(bytes, password ?? (openHash === hash ? openPassword : undefined));
+	if (r.ok) {
+		openHash = hash;
+		openPassword = password;
+	} else {
+		openHash = null;
+	}
+	return r;
+}
+
+async function handle(m: ToRender) {
+	switch (m.t) {
+		case 'open': {
+			const r = await ensureOpen(m.hash, m.password);
+			if (!r.ok) {
+				post({ t: 'opened', id: m.id, ok: false, reason: r.reason, message: 'message' in r ? r.message : undefined });
+				return;
+			}
+			post({ t: 'opened', id: m.id, ok: true, info: m.wantInfo ? engine!.info() : undefined });
+			return;
+		}
+		case 'render': {
+			const t0 = performance.now();
+			const r = await ensureOpen(m.hash);
+			if (!r.ok) throw new Error('document not open');
+			const { width, height, pixels } = engine!.render(m.req);
+			const canvas = new OffscreenCanvas(width, height);
+			const ctx = canvas.getContext('2d')!;
+			ctx.putImageData(new ImageData(pixels as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
+			const bitmap = canvas.transferToImageBitmap();
+			post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0 }, [bitmap]);
+			return;
+		}
+		case 'links': {
+			const r = await ensureOpen(m.hash);
+			if (!r.ok) throw new Error('document not open');
+			post({ t: 'links', id: m.id, links: engine!.links(m.page) });
+			return;
+		}
+		case 'close': {
+			if (openHash === m.hash) {
+				engine?.close();
+				openHash = null;
+			}
+			return;
+		}
+	}
+}
+
+// Messages are handled strictly one at a time; jobs are small (one page or tile),
+// so the pool's scheduler can reorder or drop work that hasn't been sent yet.
+let busy = false;
+async function pump() {
+	if (busy) return;
+	busy = true;
+	try {
+		await ready;
+		while (queue.length) {
+			const m = queue.shift()!;
+			try {
+				await handle(m);
+			} catch (e) {
+				if ('id' in m) post({ t: 'error', id: m.id, message: String(e) });
+			}
+		}
+	} finally {
+		busy = false;
+	}
+}
+
+self.onmessage = (ev: MessageEvent<ToRender>) => {
+	const m = ev.data;
+	if (m.t === 'init') {
+		ready = loadMupdf(m.wasmUrl).then((mu) => {
+			engine = new MupdfEngine(mu);
+			post({ t: 'ready' });
+		});
+		void pump();
+		return;
+	}
+	queue.push(m);
+	void pump();
+};
