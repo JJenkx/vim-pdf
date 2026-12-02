@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { fileURLToPath } from 'node:url';
 const fx = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url));
 // Opt-in: SHOTS=/some/dir saves a screenshot of each UI state for visual review.

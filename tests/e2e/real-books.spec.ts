@@ -1,6 +1,6 @@
 // Real-world large books (opt-in). REAL_BOOKS is a "|"-separated list of PDF paths;
 // files are only read. Large files exercise the on-demand (streamed) read path.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 

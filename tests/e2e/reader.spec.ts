@@ -1,6 +1,6 @@
 // End-to-end tests that drive the app by keyboard, plus the privacy checks.
 // Run `npm run fixtures` first. HEADED=1 shows real browser windows.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 import { fileURLToPath } from 'node:url';
 
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));

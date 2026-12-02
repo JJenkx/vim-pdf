@@ -1,5 +1,5 @@
 // Display modes, fitting, file entry points, library management and Safari notices.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -156,7 +156,7 @@ test('status bar and scroll bar toggles', async ({ page }) => {
 
 test.describe('Safari', () => {
 	test.use({
-		storageState: { cookies: [], origins: [] },
+		safariAcknowledged: false,
 		userAgent:
 			'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
 	});
@@ -179,4 +179,14 @@ test('the start screen links to the source code (AGPL) without sending a referre
 	await expect(link).toHaveAttribute('href', /^https:\/\/github\.com\/[^/]+\/vim-pdf$/);
 	await expect(link).toHaveAttribute('rel', /noreferrer/);
 	await expect(page.getByText(/Version \d+\.\d+\.\d+ · Free software under the AGPL-3\.0/)).toBeVisible();
+});
+
+test.describe('a private window', () => {
+	test.use({ persistentProfile: false });
+	test('says why a file cannot be stored when the browser refuses storage', async ({ page, browserName }) => {
+		test.skip(browserName !== 'webkit', "only WebKit's private contexts lack the file system");
+		await page.goto('./');
+		await page.locator('input.file-input').setInputFiles(fixture('paper.pdf'));
+		await expect(page.getByRole('status').filter({ hasText: 'Could not store' })).toContainText(/private window/i);
+	});
 });

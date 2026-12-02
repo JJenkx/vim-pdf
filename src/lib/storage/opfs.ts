@@ -23,6 +23,16 @@ export async function readDocSource(hash: string, streamAbove: number): Promise<
 	return f.size > streamAbove ? f : f.arrayBuffer();
 }
 
+/** Why OPFS is unusable here, for messages (it throws in private windows, for example). */
+export async function storageRefusal(): Promise<string> {
+	try {
+		await navigator.storage.getDirectory();
+		return 'the browser refused to create the file';
+	} catch (e) {
+		return `this browser isn't letting the app store files (${e instanceof Error ? e.name : String(e)}). Private windows usually don't allow it: use a normal window`;
+	}
+}
+
 export async function storedSize(hash: string): Promise<number> {
 	const h = await docHandle(hash);
 	return h ? (await h.getFile()).size : -1;

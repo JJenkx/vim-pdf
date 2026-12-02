@@ -1,7 +1,7 @@
 // Performance budgets from the plan, measured in a real browser. Opt-in: BENCH=1.
 // Budgets fail the run on Chromium (Chrome/Edge are the target); Firefox and WebKit
 // are measured and reported only. Results go to test-results/bench-<browser>.json.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';

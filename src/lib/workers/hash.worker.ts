@@ -3,7 +3,7 @@
 // crypto.subtle can't hash a stream), then copies it into OPFS as /docs/<hash>.pdf.
 // Opening the same file twice never stores it twice.
 import { createSHA256 } from 'hash-wasm';
-import { docHandle, storedSize } from '../storage/opfs';
+import { docHandle, storageRefusal, storedSize } from '../storage/opfs';
 import type { FromHash, ToHash } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -21,7 +21,8 @@ async function hashFile(file: File): Promise<string> {
 }
 
 async function copyIn(file: File, hash: string) {
-	const handle = (await docHandle(hash, true))!;
+	const handle = await docHandle(hash, true);
+	if (!handle) throw new Error(await storageRefusal());
 	// Sync access handles are the fast path in workers (Chrome, Firefox, Safari 15.2+).
 	const access = await handle.createSyncAccessHandle();
 	try {
@@ -50,7 +51,7 @@ self.onmessage = async (ev: MessageEvent<ToHash>) => {
 		const msg: FromHash = { t: 'imported', id: m.id, hash, size: m.file.size, existed, ms: performance.now() - t0 };
 		self.postMessage(msg);
 	} catch (e) {
-		const msg: FromHash = { t: 'error', id: m.id, message: String(e) };
+		const msg: FromHash = { t: 'error', id: m.id, message: e instanceof Error ? e.message : String(e) };
 		self.postMessage(msg);
 	}
 };
