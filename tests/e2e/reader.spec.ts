@@ -37,13 +37,18 @@ async function open(page: Page, name: string, wait = true) {
 
 const status = (page: Page) => page.getByTestId('page');
 
-/** Wait for rendering to settle and check the visible page canvas has PDF pixels on it. */
+/**
+ * Wait for rendering to settle and check the current page's canvas has PDF pixels on it.
+ * (The current page, not the first slot in the DOM: a neighbour may still show its small
+ * preview, which has too few pixels to sample.)
+ */
 async function expectPainted(page: Page) {
 	await expect
 		.poll(
 			() =>
 				page.evaluate(() => {
-					const c = document.querySelector<HTMLCanvasElement>('.vp-page canvas.vp-base');
+					const cur = (window as any).vimPdf.viewer.currentPage + 1;
+					const c = document.querySelector<HTMLCanvasElement>(`.vp-page[data-page="${cur}"] canvas.vp-base`);
 					if (!c || !c.width) return 0;
 					const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
 					let dark = 0;
