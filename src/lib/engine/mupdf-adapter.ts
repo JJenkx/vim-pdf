@@ -19,11 +19,29 @@ type Mu = typeof MuPDF;
  * Loads mupdf with its .wasm located at an explicit URL. Workers start from a blob:
  * URL, so the library can't find the file relative to itself.
  */
-export async function loadMupdf(wasmUrl: string): Promise<Mu> {
+/**
+ * Load MuPDF. With `shared`, an already compiled module (from another worker) is only
+ * instantiated: compiling the 10 MB .wasm once instead of once per worker saves CPU
+ * time at startup, when the first page is rendering, and the memory of extra copies.
+ */
+export async function loadMupdf(wasmUrl: string, shared?: WebAssembly.Module | null): Promise<{ mu: Mu; module: WebAssembly.Module }> {
+	let module = shared;
+	if (!module) {
+		// The app's own .wasm (the security policy allows nothing else).
+		// eslint-disable-next-line no-restricted-globals
+		const res = await fetch(wasmUrl);
+		// Streaming compilation needs the application/wasm type; fall back without it.
+		module = await WebAssembly.compileStreaming(res.clone()).catch(async () => WebAssembly.compile(await res.arrayBuffer()));
+	}
+	const mod = module;
 	(globalThis as Record<string, unknown>).$libmupdf_wasm_Module = {
 		locateFile: () => wasmUrl,
+		instantiateWasm: (imports: WebAssembly.Imports, done: (i: WebAssembly.Instance, m: WebAssembly.Module) => void) => {
+			void WebAssembly.instantiate(mod, imports).then((inst) => done(inst, mod));
+			return {};
+		},
 	};
-	return await import('mupdf');
+	return { mu: await import('mupdf'), module: mod };
 }
 
 /**

@@ -35,7 +35,8 @@ function shuffle<T>(xs: T[], seed: number): T[] {
 describe.skipIf(!root)('real-world corpus', () => {
 	it(`opens and renders a sample of ${sample} PDFs`, { timeout: 30 * 60_000 }, async () => {
 		const wasm = fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url));
-		const mu = await loadMupdf(wasm);
+		const wasmPath = wasm;
+		const { mu } = await loadMupdf(wasmPath, await WebAssembly.compile(readFileSync(wasmPath)));
 		const files = shuffle(walk(root), Number(process.env.CORPUS_SEED ?? 1)).slice(0, sample);
 		const failures: string[] = [];
 		const passwords: string[] = [];

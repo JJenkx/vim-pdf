@@ -1,6 +1,7 @@
 // Privacy check of the built app (run after `vite build`, and in CI).
 // - No network API in any built file, except the service worker's asset cache code
-//   (Workbox) and the mupdf loader, which fetches its own .wasm (connect-src 'self').
+//   (Workbox) and the code that fetches MuPDF's own .wasm (connect-src 'self'): the mupdf
+//   loader and the workers that compile it.
 //   Those two are pinned to exact counts so any new use fails the build.
 // - index.html carries the Content Security Policy and no inline scripts or styles.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -15,6 +16,8 @@ const ALLOWED = [
 	{ file: /^workbox-[\w-]+\.js$/, why: 'service worker asset cache (Workbox)', expect: { 'fetch(': 5 } },
 	{ file: /^sw\.js$/, why: 'service worker', expect: null },
 	{ file: /^assets\/mupdf-[\w-]+\.js$/, why: 'mupdf loading its own .wasm', expect: { 'fetch(': 2, XMLHttpRequest: 2 } },
+	// The workers compile MuPDF's .wasm themselves (once, shared): loadMupdf in mupdf-adapter.ts.
+	{ file: /^assets\/(render|text)\.worker-[\w-]+\.js$/, why: 'compiling MuPDF’s own .wasm', expect: { 'fetch(': 1 } },
 ];
 
 function walk(dir) {

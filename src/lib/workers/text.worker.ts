@@ -27,7 +27,8 @@ import type { FromText, LibraryHit, LibraryNoteHit, ToText } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-let ready: Promise<void> | null = null;
+let markReady!: () => void;
+const ready = new Promise<void>((r) => (markReady = r));
 let engine: MupdfEngine | null = null;
 let bgEngine: MupdfEngine | null = null;
 
@@ -395,10 +396,11 @@ async function pump() {
 self.onmessage = (ev: MessageEvent<ToText>) => {
 	const m = ev.data;
 	if (m.t === 'init') {
-		ready = loadMupdf(m.wasmUrl).then((mu) => {
+		void loadMupdf(m.wasmUrl, m.module).then(({ mu }) => {
 			engine = new MupdfEngine(mu);
 			bgEngine = new MupdfEngine(mu);
 			post({ t: 'ready' });
+			markReady();
 		});
 		return;
 	}

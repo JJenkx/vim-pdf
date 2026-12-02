@@ -1,8 +1,12 @@
 import type { DocInfo, LinkInfo, RenderRequest } from '../engine/types';
 import type { Box } from '../viewer/margins';
 
+/**
+ * `share`: post the compiled module back (the first render worker), for the others.
+ * `module`: a module compiled by another worker, to instantiate instead of compiling.
+ */
 export type ToRender =
-	| { t: 'init'; wasmUrl: string }
+	| { t: 'init'; wasmUrl: string; share?: boolean; module?: WebAssembly.Module | null }
 	| { t: 'open'; id: number; hash: string; password?: string; wantInfo: boolean }
 	| {
 			t: 'render';
@@ -19,6 +23,7 @@ export type ToRender =
 
 export type FromRender =
 	| { t: 'ready' }
+	| { t: 'module'; module: WebAssembly.Module | null }
 	| { t: 'opened'; id: number; ok: true; info?: DocInfo }
 	| { t: 'opened'; id: number; ok: false; reason: 'password' | 'error' | 'missing'; message?: string }
 	/** `box`: the content box in pixels, measured for previews (null: blank page). */
@@ -50,7 +55,7 @@ export interface LibraryNoteHit {
 }
 
 export type ToText =
-	| { t: 'init'; wasmUrl: string }
+	| { t: 'init'; wasmUrl: string; module?: WebAssembly.Module | null }
 	| { t: 'open'; hash: string; password?: string; pageCount: number; start: number }
 	/** Read another library document's text when the open one is done. */
 	| { t: 'background'; hash: string; password?: string; pageCount: number; start: number }

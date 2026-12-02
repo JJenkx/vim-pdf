@@ -164,9 +164,10 @@ test('library search: words across documents, background indexing, opening a res
 	await page.keyboard.press('Space');
 	await page.keyboard.press('Space');
 	await expect(status(page)).toHaveText(/\/ 24$/);
+	// (Synchronous on purpose: an async predicate returns a promise, which counts as true.)
 	await page.waitForFunction(
-		async () => {
-			const docs = await (window as any).vimPdf.docs;
+		() => {
+			const docs = (window as any).vimPdf.docs;
 			return docs.length === 2 && docs.every((d: any) => d.textDone);
 		},
 		null,

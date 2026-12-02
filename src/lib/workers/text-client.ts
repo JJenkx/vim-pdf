@@ -25,13 +25,25 @@ export class TextClient {
 	private searches = new Map<number, (hits: Hit[], complete: boolean) => void>();
 	onProgress?: (p: TextProgress) => void;
 
+	/** `shared`: MuPDF already compiled by the render workers, if they have it. */
+	constructor(private shared?: () => Promise<WebAssembly.Module | null> | undefined) {}
+
 	/** The worker starts on first use, so it doesn't compete with the first render. */
 	private get w(): Worker {
 		if (!this.worker) {
 			const w = spawnWorker(textWorkerUrl, 'text');
 			w.onmessage = (ev: MessageEvent<FromText>) => this.receive(ev.data);
 			w.onerror = (e) => console.error('text worker error', e.message);
-			w.postMessage({ t: 'init', wasmUrl: new URL(wasmUrl, document.baseURI).href } satisfies ToText);
+			const url = new URL(wasmUrl, document.baseURI).href;
+			// Instantiate the render workers' compiled MuPDF rather than compiling another copy.
+			const shared = this.shared?.() ?? Promise.resolve(null);
+			void shared.then((module) => {
+				try {
+					w.postMessage({ t: 'init', wasmUrl: url, module } satisfies ToText);
+				} catch {
+					w.postMessage({ t: 'init', wasmUrl: url } satisfies ToText);
+				}
+			});
 			this.worker = w;
 		}
 		return this.worker;

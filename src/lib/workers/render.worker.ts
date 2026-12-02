@@ -13,7 +13,9 @@ let engine: MupdfEngine | null = null;
 let openHash: string | null = null;
 let openPassword: string | undefined;
 const queue: ToRender[] = [];
-let ready: Promise<void> | null = null;
+let markReady!: () => void;
+/** Settles when MuPDF is loaded (requests that arrive before wait for it). */
+const ready = new Promise<void>((r) => (markReady = r));
 /** File reads started as soon as an open request arrives, overlapping MuPDF's startup. */
 const prefetched = new Map<string, Promise<ArrayBuffer | Blob | null>>();
 
@@ -127,9 +129,18 @@ async function pump() {
 self.onmessage = (ev: MessageEvent<ToRender>) => {
 	const m = ev.data;
 	if (m.t === 'init') {
-		ready = loadMupdf(m.wasmUrl).then((mu) => {
+		void loadMupdf(m.wasmUrl, m.module).then(({ mu, module }) => {
 			engine = new MupdfEngine(mu);
+			if (m.share) {
+				try {
+					post({ t: 'module', module });
+				} catch {
+					// A browser that can't send compiled modules: the others compile their own.
+					post({ t: 'module', module: null });
+				}
+			}
 			post({ t: 'ready' });
+			markReady();
 		});
 		void pump();
 		return;

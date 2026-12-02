@@ -12,6 +12,15 @@ import wasmUrl from 'mupdf-wasm-url?url';
 export const FOREIGN = '!';
 const foreign = (k: string) => k.startsWith(FOREIGN);
 
+/** Start a worker's MuPDF with a shared compiled module, or without one if it can't be sent. */
+export function sendInit(w: Worker, wasmUrl: string, module: WebAssembly.Module | null) {
+	try {
+		w.postMessage({ t: 'init', wasmUrl, module } satisfies ToRender);
+	} catch {
+		w.postMessage({ t: 'init', wasmUrl } satisfies ToRender);
+	}
+}
+
 /** Lower runs first. */
 export const enum Prio {
 	Visible = 0,
@@ -64,7 +73,12 @@ export class RenderPool {
 	private interactTimer = 0;
 	onStats?: (ms: number) => void;
 
+	/** MuPDF compiled by the first worker, for the others (null: each compiles its own). */
+	readonly wasmModule: Promise<WebAssembly.Module | null>;
+	private gotModule!: (m: WebAssembly.Module | null) => void;
+
 	constructor(size = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, 4))) {
+		this.wasmModule = new Promise((r) => (this.gotModule = r));
 		for (let i = 0; i < size; i++) this.slots.push(this.makeSlot(i));
 	}
 
@@ -81,6 +95,7 @@ export class RenderPool {
 		w.onmessage = (ev: MessageEvent<FromRender>) => {
 			const m = ev.data;
 			if (m.t === 'ready') return markReady();
+			if (m.t === 'module') return this.gotModule(m.module);
 			const cb = pending.get(m.id);
 			if (cb) {
 				pending.delete(m.id);
@@ -88,8 +103,9 @@ export class RenderPool {
 			}
 		};
 		w.onerror = (e) => console.error('render worker error', e.message);
-		const init: ToRender = { t: 'init', wasmUrl: new URL(wasmUrl, document.baseURI).href };
-		w.postMessage(init);
+		const url = new URL(wasmUrl, document.baseURI).href;
+		if (i === 0) w.postMessage({ t: 'init', wasmUrl: url, share: true } satisfies ToRender);
+		else void this.wasmModule.then((module) => sendInit(w, url, module));
 		return slot;
 	}
 

@@ -38,7 +38,8 @@ const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('h
 
 describe.skipIf(!existsSync(fx('paper.pdf')))('engine conformance', () => {
 	it('matches the known-good outputs', async () => {
-		const mu = await loadMupdf(fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url)));
+		const wasmPath = fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url));
+		const { mu } = await loadMupdf(wasmPath, await WebAssembly.compile(readFileSync(wasmPath)));
 		const actual: Record<string, unknown> = {};
 		for (const c of CASES) {
 			const e = new MupdfEngine(mu);
@@ -78,7 +79,8 @@ describe.skipIf(!existsSync(fx('paper.pdf')))('engine conformance', () => {
 	});
 
 	it('refuses a wrong password and a damaged file', async () => {
-		const mu = await loadMupdf(fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url)));
+		const wasmPath = fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url));
+		const { mu } = await loadMupdf(wasmPath, await WebAssembly.compile(readFileSync(wasmPath)));
 		const e = new MupdfEngine(mu);
 		const locked = readFileSync(fx('locked.pdf'));
 		expect(e.open(locked.buffer.slice(locked.byteOffset, locked.byteOffset + locked.byteLength) as ArrayBuffer, 'nope')).toEqual({ ok: false, reason: 'password' });

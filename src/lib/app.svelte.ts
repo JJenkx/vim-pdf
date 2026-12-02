@@ -262,7 +262,7 @@ export class AppController {
 			const n = this.search.countOn(p);
 			return n ? String(n) : '';
 		};
-		this.text = new TextClient();
+		this.text = new TextClient(() => this.pool?.wasmModule);
 		this.text.onProgress = (p) => {
 			if (p.background) {
 				if (p.failed) this.indexSkip.push(p.hash);
