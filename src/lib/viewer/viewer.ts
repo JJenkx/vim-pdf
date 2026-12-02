@@ -171,6 +171,9 @@ export class Viewer {
 		}
 		this.relayout();
 		this.goto(pos ?? { page: 0, x: 0, y: 0 });
+		// Request the visible pages now (not next frame) so they're queued ahead of the
+		// background previews.
+		this.update();
 		this.queuePreviews();
 	}
 
@@ -319,6 +322,8 @@ export class Viewer {
 		const l = this.layout!;
 		this.setTop(l.tops[page] + yPts * z - ay);
 		this.scroller.scrollLeft = l.lefts[page] + xPts * z - ax;
+		// Time to sharp counts from the commit (a zoom need not move scrollTop).
+		this.settleT0 = performance.now();
 		this.update();
 	}
 

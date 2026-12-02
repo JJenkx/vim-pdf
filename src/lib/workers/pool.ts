@@ -136,6 +136,17 @@ export class RenderPool {
 			const job: Job = { key, hash, req, prio, dist, gen: this.generation, persist, resolve };
 			this.byKey.set(key, job);
 			this.queue.push(job);
+			this.scheduleDispatch();
+		});
+	}
+
+	private dispatchQueued = false;
+	/** Dispatch after the current task, so jobs submitted together start in priority order. */
+	private scheduleDispatch() {
+		if (this.dispatchQueued) return;
+		this.dispatchQueued = true;
+		queueMicrotask(() => {
+			this.dispatchQueued = false;
 			this.dispatch();
 		});
 	}
@@ -166,6 +177,8 @@ export class RenderPool {
 			}
 		}
 		this.queue = kept;
+		// Kept jobs already running in a worker stay valid too.
+		for (const slot of this.slots) if (slot.job && keep?.(slot.job.key)) slot.job.gen = this.generation;
 	}
 
 	private dropAll() {
@@ -214,7 +227,16 @@ export class RenderPool {
 			slot.job = j;
 			void slot.ready
 				.then(() =>
-					this.call(slot, { t: 'render', id: nextId++, hash: j.hash, req: j.req, preview: j.persist }),
+					this.call(slot, {
+						t: 'render',
+						id: nextId++,
+						hash: j.hash,
+						req: j.req,
+						preview: j.persist,
+						// A cold OPFS read costs ~250 ms in a fresh Chromium worker, while a preview
+						// renders in a few: only background work reads the cache.
+						cached: j.persist && j.prio >= Prio.Background,
+					}),
 				)
 				.then((m) => {
 					slot.job = null;

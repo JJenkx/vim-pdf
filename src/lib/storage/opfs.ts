@@ -57,10 +57,17 @@ export async function readPreview(hash: string, page: number, rotation: number, 
 	}
 }
 
-/** Write a preview (workers only: uses a sync access handle). */
-export async function writePreview(hash: string, page: number, rotation: number, scale: number, blob: Blob) {
+/** Write a preview unless one is stored (workers only: uses a sync access handle). */
+export async function writePreview(hash: string, page: number, rotation: number, scale: number, encode: () => Promise<Blob>) {
 	const d = await (await dir('previews')).getDirectoryHandle(hash, { create: true });
-	const fh = await d.getFileHandle(previewName(page, rotation, scale), { create: true });
+	const name = previewName(page, rotation, scale);
+	try {
+		if ((await (await d.getFileHandle(name)).getFile()).size) return;
+	} catch {
+		/* not stored yet */
+	}
+	const blob = await encode();
+	const fh = await d.getFileHandle(name, { create: true });
 	const bytes = new Uint8Array(await blob.arrayBuffer());
 	const h = await fh.createSyncAccessHandle();
 	try {

@@ -53,7 +53,7 @@ async function handle(m: ToRender) {
 		case 'render': {
 			const t0 = performance.now();
 			const { page, rotation, scale } = m.req;
-			if (m.preview) {
+			if (m.cached) {
 				// Previews are cached in OPFS: decoding a 20 KB image beats re-rendering a scan.
 				const cached = await readPreview(m.hash, page, rotation, scale);
 				if (cached) {
@@ -72,14 +72,12 @@ async function handle(m: ToRender) {
 			const canvas = new OffscreenCanvas(width, height);
 			const ctx = canvas.getContext('2d')!;
 			ctx.putImageData(new ImageData(pixels as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
-			// convertToBlob snapshots the canvas now; encoding and the write happen after the reply.
-			if (m.preview) {
-				void canvas
-					.convertToBlob({ type: 'image/webp', quality: 0.8 })
-					.then((blob) => writePreview(m.hash, page, rotation, scale, blob))
-					.catch(() => {});
-			}
+			// convertToBlob snapshots the canvas when called, so it runs before the transfer;
+			// the existence check, encoding and write all finish after the reply.
+			const encoded = m.preview ? canvas.convertToBlob({ type: 'image/webp', quality: 0.8 }) : null;
+			encoded?.catch(() => {});
 			const bitmap = canvas.transferToImageBitmap();
+			if (encoded) void writePreview(m.hash, page, rotation, scale, () => encoded).catch(() => {});
 			post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0 }, [bitmap]);
 			return;
 		}

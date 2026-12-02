@@ -3,7 +3,16 @@ import type { DocInfo, LinkInfo, RenderRequest } from '../engine/types';
 export type ToRender =
 	| { t: 'init'; wasmUrl: string }
 	| { t: 'open'; id: number; hash: string; password?: string; wantInfo: boolean }
-	| { t: 'render'; id: number; hash: string; req: RenderRequest; preview?: boolean }
+	| {
+			t: 'render';
+			id: number;
+			hash: string;
+			req: RenderRequest;
+			/** Save the result in the OPFS preview cache. */
+			preview?: boolean;
+			/** Try the OPFS preview cache first. */
+			cached?: boolean;
+	  }
 	| { t: 'links'; id: number; hash: string; page: number }
 	| { t: 'close'; hash: string }
 

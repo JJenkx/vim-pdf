@@ -100,14 +100,12 @@ test('performance budgets', async ({ page, browserName }) => {
 
 	// Zoom steps (keys) and time to sharp after zooming out stops.
 	await page.evaluate(() => ((window as any).vimPdf.keyLatency.length = 0));
+	await page.evaluate(() => ((window as any).vimPdf.viewer.stats.settleMs = 0));
 	for (let i = 0; i < 8; i++) await page.keyboard.press('-');
 	const zlat = await page.evaluate(() => [...(window as any).vimPdf.keyLatency] as number[]);
 	add('Each zoom step on screen (p95)', p95(zlat), 16.7);
-	await page.evaluate(() => {
-		const v = (window as any).vimPdf.viewer;
-		v.stats.settleMs = 0;
-	});
-	await page.waitForFunction(() => (window as any).vimPdf.viewer.stats.settleMs > 0, null, { timeout: 10_000 }).catch(() => {});
+	// The last commit's settle time overwrites any earlier one.
+	await page.waitForTimeout(1500);
 	const zstats = await page.evaluate(() => ({ ...(window as any).vimPdf.viewer.stats }));
 	add('Visible pages sharp after zooming stops', zstats.settleMs || NaN, 300);
 

@@ -341,7 +341,7 @@ test('previews are cached in OPFS as small images and reused after a reload', as
 	// After a reload every preview comes from the cache: the files are not rewritten.
 	const before = await page.evaluate(async () => {
 		const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('previews')).entries().next();
-		const dir = d.value[1] as FileSystemDirectoryHandle;
+		const dir = d.value![1] as FileSystemDirectoryHandle;
 		const times: Record<string, number> = {};
 		for await (const [n, f] of (dir as any).entries()) times[n] = (await (f as FileSystemFileHandle).getFile()).lastModified;
 		return times;
@@ -353,7 +353,7 @@ test('previews are cached in OPFS as small images and reused after a reload', as
 	await page.waitForTimeout(1500);
 	const after = await page.evaluate(async () => {
 		const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('previews')).entries().next();
-		const dir = d.value[1] as FileSystemDirectoryHandle;
+		const dir = d.value![1] as FileSystemDirectoryHandle;
 		const times: Record<string, number> = {};
 		for await (const [n, f] of (dir as any).entries()) times[n] = (await (f as FileSystemFileHandle).getFile()).lastModified;
 		return times;

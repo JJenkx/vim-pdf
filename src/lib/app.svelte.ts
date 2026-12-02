@@ -664,9 +664,11 @@ export class AppController {
 			text: `Delete “${d.title || d.fileName}” from the library, with its marks and history?`,
 			onYes: async () => {
 				this.closePanel();
-				if (hash === this.hash) this.closeDocument();
-				await deleteDoc(hash);
+				// Records first, so nothing (a quick Space b, a final position save) can still see them.
+				this.docs = this.docs.filter((x) => x.hash !== hash);
 				await deleteDocData(hash);
+				if (hash === this.hash) this.closeDocument(false);
+				await deleteDoc(hash);
 				this.docs = await listDocs();
 				this.flash('Deleted');
 			},
@@ -831,9 +833,9 @@ export class AppController {
 		};
 	}
 
-	closeDocument() {
+	closeDocument(save = true) {
 		if (!this.hash) return;
-		this.saveNow();
+		if (save) this.saveNow();
 		this.pool?.close(this.hash);
 		this.viewer?.clear();
 		this.hash = '';
