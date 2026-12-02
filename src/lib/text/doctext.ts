@@ -43,6 +43,11 @@ export class DocText {
 		return this.pages.reduce((n, p) => n + (p ? 1 : 0), 0);
 	}
 
+	/** The page's normalized text, if known. */
+	pageText(page: number): Normalized | null {
+		return this.pages[page] ?? null;
+	}
+
 	set(page: number, raw: string) {
 		this.pages[page] = normalize(raw);
 		this.joined = null;

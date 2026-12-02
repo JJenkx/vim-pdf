@@ -21,6 +21,11 @@ export interface Layout {
 	tops: Float64Array;
 	/** Left of each page in CSS px (pages are centred in the content width). */
 	lefts: Float64Array;
+	/** Columns: 1 normally, more in the grid view. Page i is in row floor(i / cols). */
+	cols: number;
+	/** Top and height of each row in CSS px (a row is one page in a single column). */
+	rowTops: Float64Array;
+	rowHeights: Float64Array;
 	totalWidth: number;
 	totalHeight: number;
 	/** Size of each page in points after rotation. */
@@ -31,29 +36,60 @@ export function rotateSizes(sizes: PageSize[], rotation: number): PageSize[] {
 	return rotation % 180 ? sizes.map((s) => ({ w: s.h, h: s.w })) : sizes;
 }
 
-export function computeLayout(sizes: PageSize[], zoom: number, gap: number, viewportWidth: number): Layout {
+export function computeLayout(sizes: PageSize[], zoom: number, gap: number, viewportWidth: number, cols = 1): Layout {
 	const n = sizes.length;
+	cols = Math.max(1, Math.min(cols, n || 1));
+	const rows = Math.ceil(n / cols);
 	const widths = new Float64Array(n);
 	const heights = new Float64Array(n);
 	const tops = new Float64Array(n);
 	const lefts = new Float64Array(n);
+	const rowTops = new Float64Array(rows);
+	const rowHeights = new Float64Array(rows);
 	let maxW = 0;
-	let y = gap;
 	for (let i = 0; i < n; i++) {
 		widths[i] = sizes[i].w * zoom;
 		heights[i] = sizes[i].h * zoom;
-		tops[i] = y;
-		y += heights[i] + gap;
 		if (widths[i] > maxW) maxW = widths[i];
 	}
-	const totalWidth = Math.max(viewportWidth, maxW + 2 * gap);
-	for (let i = 0; i < n; i++) lefts[i] = (totalWidth - widths[i]) / 2;
-	return { zoom, gap, widths, heights, tops, lefts, totalWidth, totalHeight: y, sizes };
+	let y = gap;
+	for (let r = 0; r < rows; r++) {
+		let h = 0;
+		for (let i = r * cols; i < Math.min(n, (r + 1) * cols); i++) h = Math.max(h, heights[i]);
+		rowTops[r] = y;
+		rowHeights[r] = h;
+		// Pages of mixed sizes are centred vertically in their row (only matters in a grid).
+		for (let i = r * cols; i < Math.min(n, (r + 1) * cols); i++) tops[i] = y + (cols > 1 ? (h - heights[i]) / 2 : 0);
+		y += h + gap;
+	}
+	const gridW = cols * maxW + (cols - 1) * gap;
+	const totalWidth = Math.max(viewportWidth, gridW + 2 * gap);
+	const x0 = (totalWidth - gridW) / 2;
+	for (let i = 0; i < n; i++) {
+		lefts[i] = cols > 1 ? x0 + (i % cols) * (maxW + gap) + (maxW - widths[i]) / 2 : (totalWidth - widths[i]) / 2;
+	}
+	return { zoom, gap, widths, heights, tops, lefts, cols, rowTops, rowHeights, totalWidth, totalHeight: y, sizes };
 }
 
-/** Index of the page containing content-y (or the nearest one). */
-export function pageAt(l: Layout, y: number): number {
-	const t = l.tops;
+/** Columns that fit the viewport at a zoom (the widest page sets the cell width). */
+export function gridColumns(sizes: PageSize[], zoom: number, gap: number, viewportWidth: number): number {
+	let maxW = 0;
+	for (const s of sizes) if (s.w > maxW) maxW = s.w;
+	if (!maxW) return 1;
+	return Math.max(1, Math.floor((viewportWidth - gap) / (maxW * zoom + gap)));
+}
+
+/** Zoom at which `cols` columns fill the viewport width. */
+export function gridZoom(sizes: PageSize[], cols: number, gap: number, viewportWidth: number): number {
+	let maxW = 0;
+	for (const s of sizes) if (s.w > maxW) maxW = s.w;
+	if (!maxW) return 1;
+	return Math.max(0.01, (viewportWidth - gap - cols * gap) / cols / maxW - 1e-6);
+}
+
+/** Index of the row containing content-y (or the nearest one). */
+export function rowAt(l: Layout, y: number): number {
+	const t = l.rowTops;
 	let lo = 0;
 	let hi = t.length - 1;
 	if (hi < 0) return 0;
@@ -65,30 +101,49 @@ export function pageAt(l: Layout, y: number): number {
 	return lo;
 }
 
-/** Pages intersecting [y0, y1], inclusive. */
+/** Index of the page containing content-y (or the nearest one); in a grid, the row's first page. */
+export function pageAt(l: Layout, y: number): number {
+	return rowAt(l, y) * l.cols;
+}
+
+/** The page under a content point, or -1 between pages. */
+export function pageAtPoint(l: Layout, x: number, y: number): number {
+	const r = rowAt(l, y);
+	for (let i = r * l.cols; i < Math.min(l.tops.length, (r + 1) * l.cols); i++) {
+		if (x >= l.lefts[i] && x <= l.lefts[i] + l.widths[i] && y >= l.tops[i] && y <= l.tops[i] + l.heights[i]) return i;
+	}
+	return -1;
+}
+
+/** Pages intersecting [y0, y1], inclusive (whole rows in a grid). */
 export function visibleRange(l: Layout, y0: number, y1: number): [number, number] {
-	const a = pageAt(l, y0);
-	let b = pageAt(l, y1);
-	if (b < a) b = a;
-	return [a, b];
+	const a = rowAt(l, y0);
+	const b = Math.max(a, rowAt(l, y1));
+	return [a * l.cols, Math.min(l.tops.length - 1, (b + 1) * l.cols - 1)];
 }
 
 export function positionFromScroll(l: Layout, scrollTop: number, scrollLeft: number, viewportWidth: number): Position {
-	let page = pageAt(l, scrollTop);
-	// In the gap below a page: the position belongs to the next page (small negative y),
+	let row = rowAt(l, scrollTop);
+	// In the gap below a row: the position belongs to the next one (small negative y),
 	// so "top of page N" is recorded as page N.
-	if (page + 1 < l.tops.length && scrollTop >= l.tops[page] + l.heights[page]) page++;
+	if (row + 1 < l.rowTops.length && scrollTop >= l.rowTops[row] + l.rowHeights[row]) row++;
+	const page = row * l.cols;
 	return {
 		page,
-		y: (scrollTop - l.tops[page]) / l.zoom,
+		y: (scrollTop - l.rowTops[row]) / l.zoom,
 		x: (scrollLeft + viewportWidth / 2 - (l.lefts[page] + l.widths[page] / 2)) / l.zoom,
 	};
 }
 
 export function scrollFromPosition(l: Layout, p: Position, viewportWidth: number): { top: number; left: number } {
 	const page = Math.max(0, Math.min(p.page, l.tops.length - 1));
+	const row = Math.floor(page / l.cols);
+	if (l.cols > 1) {
+		// A grid scrolls by rows; the horizontal offset doesn't apply.
+		return { top: l.rowTops[row] + p.y * l.zoom, left: 0 };
+	}
 	return {
-		top: l.tops[page] + p.y * l.zoom,
+		top: l.rowTops[row] + p.y * l.zoom,
 		left: l.lefts[page] + l.widths[page] / 2 + p.x * l.zoom - viewportWidth / 2,
 	};
 }
@@ -133,4 +188,39 @@ export function tilesFor(
 			out.push({ x, y, w: Math.min(size, fullW - x), h: Math.min(size, fullH - y) });
 		}
 	return out;
+}
+
+export type Rect = [number, number, number, number];
+
+/** A rectangle in unrotated page points to the rotated page's points. */
+export function rotateRect(r: Rect, raw: PageSize, rotation: number): Rect {
+	const pt = (x: number, y: number): [number, number] => {
+		switch (rotation) {
+			case 90:
+				return [raw.h - y, x];
+			case 180:
+				return [raw.w - x, raw.h - y];
+			case 270:
+				return [y, raw.w - x];
+			default:
+				return [x, y];
+		}
+	};
+	const [ax, ay] = pt(r[0], r[1]);
+	const [bx, by] = pt(r[2], r[3]);
+	return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+}
+
+/** A point on the rotated page (points) back to unrotated page points. */
+export function unrotatePoint(x: number, y: number, raw: PageSize, rotation: number): [number, number] {
+	switch (rotation) {
+		case 90:
+			return [y, raw.h - x];
+		case 180:
+			return [raw.w - x, raw.h - y];
+		case 270:
+			return [raw.w - y, x];
+		default:
+			return [x, y];
+	}
 }

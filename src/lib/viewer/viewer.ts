@@ -10,15 +10,21 @@ import {
 	computeLayout,
 	fitHeightZoom,
 	fitWidthZoom,
+	gridColumns,
+	gridZoom,
 	pageAt,
+	pageAtPoint,
 	positionFromScroll,
+	rotateRect,
 	rotateSizes,
+	unrotatePoint,
 	scrollFromPosition,
 	scrollScale,
 	tilesFor,
 	visibleRange,
 	type Layout,
 	type Position,
+	type Rect,
 } from './layout';
 
 export interface ViewerPrefs {
@@ -31,6 +37,10 @@ export interface ViewerPrefs {
 	fastScrollSpeed: number;
 	zoomSettleMs: number;
 	upgradeDelayMs: number;
+	/** Zooming out until two pages fit side by side switches to the grid. */
+	tileOnZoomOut: boolean;
+	/** Columns when the grid is turned on at a zoom too large for two. */
+	gridColumns: number;
 }
 
 export const DEFAULT_VIEWER_PREFS: ViewerPrefs = {
@@ -42,13 +52,33 @@ export const DEFAULT_VIEWER_PREFS: ViewerPrefs = {
 	fastScrollSpeed: 3,
 	zoomSettleMs: 150,
 	upgradeDelayMs: 100,
+	tileOnZoomOut: true,
+	gridColumns: 4,
 };
+
+/** Something drawn over a page: a rectangle in unrotated page points. */
+export interface PageMark {
+	r: Rect;
+	cls: string;
+	color?: string;
+	/** Text shown at the rectangle's top-left (keyboard hints). */
+	label?: string;
+}
+
+/** A point on a page in unrotated page points. */
+export interface PagePoint {
+	page: number;
+	x: number;
+	y: number;
+}
 
 export interface ViewerSnapshot {
 	page: number;
 	pageCount: number;
 	zoom: number;
 	rotation: number;
+	grid: boolean;
+	cols: number;
 }
 
 interface Slot {
@@ -59,6 +89,8 @@ interface Slot {
 	baseKey: string | null;
 	baseQuality: number;
 	tiles: Map<string, HTMLCanvasElement>;
+	marks: HTMLDivElement | null;
+	badge: HTMLDivElement | null;
 }
 
 const isPreview = (k: string) => k.includes('|p|');
@@ -111,6 +143,14 @@ export class Viewer {
 	private settleT0 = 0;
 	onChange?: (s: ViewerSnapshot) => void;
 	onScrollSettled?: () => void;
+	/** Overlays for a page: search matches, highlights, selection, hints. */
+	marksFor?: (page: number) => PageMark[];
+	/** A short label in the page's corner (match counts in the grid). */
+	badgeFor?: (page: number) => string;
+	/** Grid view: several pages per row. */
+	grid = false;
+	/** The outlined page in the grid; h/j/k/l move it. */
+	focus = 0;
 
 	constructor(
 		host: HTMLElement,
@@ -160,6 +200,8 @@ export class Viewer {
 		this.rawSizes = sizes;
 		this.rotation = 0;
 		this.sizes = sizes;
+		this.grid = false;
+		this.focus = pos?.page ?? 0;
 		this.vw = this.scroller.clientWidth;
 		this.vh = this.scroller.clientHeight;
 		if (zoom && zoom > 0) {
@@ -193,7 +235,8 @@ export class Viewer {
 	}
 
 	private relayout() {
-		this.layout = computeLayout(this.sizes, this.zoom, this.prefs.gap, this.vw);
+		const cols = this.grid ? Math.max(2, gridColumns(this.sizes, this.zoom, this.prefs.gap, this.vw)) : 1;
+		this.layout = computeLayout(this.sizes, this.zoom, this.prefs.gap, this.vw, cols);
 		this.factor = scrollScale(this.layout.totalHeight);
 		this.spacer.style.height = `${this.layout.totalHeight / this.factor}px`;
 		this.spacer.style.width = `${this.layout.totalWidth}px`;
@@ -217,14 +260,16 @@ export class Viewer {
 		return positionFromScroll(this.layout, this.top, this.scroller.scrollLeft, this.vw);
 	}
 
-	/** The page at the centre of the viewport. */
+	/** The page at the centre of the viewport (the outlined page in the grid). */
 	get currentPage(): number {
 		if (!this.layout) return 0;
+		if (this.grid) return this.focus;
 		return pageAt(this.layout, this.top + this.vh / 2);
 	}
 
 	goto(p: Position) {
 		if (!this.layout) return;
+		if (this.grid) this.focus = Math.max(0, Math.min(p.page, this.pageCount - 1));
 		const { top, left } = scrollFromPosition(this.layout, p, this.vw);
 		this.setTop(top);
 		this.scroller.scrollLeft = left;
@@ -235,6 +280,10 @@ export class Viewer {
 		if (!this.layout) return;
 		const p = Math.max(0, Math.min(page, this.pageCount - 1));
 		const l = this.layout;
+		if (this.grid) {
+			this.setFocus(p);
+			return;
+		}
 		const y = where === 'top' ? l.tops[p] - l.gap : l.tops[p] + l.heights[p] - this.vh + l.gap;
 		this.setTop(y);
 		this.schedule();
@@ -252,6 +301,162 @@ export class Viewer {
 
 	nextPage(n: number) {
 		this.gotoPage(this.currentPage + n);
+	}
+
+	// ---------------------------------------------------------------- grid
+
+	/** Turn the grid on or off. Off returns to one column at fit width, at the focused page. */
+	setGrid(on: boolean) {
+		if (!this.layout || on === this.grid) return;
+		clearTimeout(this.zoomTimer);
+		if (this.gesture) this.commitZoom();
+		const page = this.currentPage;
+		this.grid = on;
+		this.focus = page;
+		if (on) {
+			const fits = gridColumns(this.sizes, this.zoom, this.prefs.gap, this.vw);
+			if (fits < 2) this.zoom = gridZoom(this.sizes, this.prefs.gridColumns, this.prefs.gap, this.vw);
+			this.fit = 'none';
+		} else {
+			this.fit = 'width';
+			this.zoom = fitWidthZoom(this.sizes, page, this.vw, this.prefs.gap);
+		}
+		this.pool.bump(isPreview);
+		this.relayout();
+		if (on) this.revealPage(page, true);
+		else this.gotoPage(page);
+		this.settleT0 = performance.now();
+		this.update();
+	}
+
+	/** Move the grid's outline by a number of pages (a row is `cols` pages). */
+	moveFocus(delta: number) {
+		const l = this.layout;
+		if (!l || !this.grid) return;
+		const [va, vb] = visibleRange(l, this.top, this.top + this.vh);
+		// After scrolling with the mouse the outline may be off screen: start from the view.
+		const from = this.focus < va || this.focus > vb ? va : this.focus;
+		this.setFocus(from + delta);
+	}
+
+	get cols() {
+		return this.layout?.cols ?? 1;
+	}
+
+	/** Outline a page in the grid and bring it into view. */
+	setFocus(p: number) {
+		const old = this.focus;
+		this.focus = Math.max(0, Math.min(p, this.pageCount - 1));
+		this.slots.get(old)?.el.classList.remove('vp-focus');
+		this.slots.get(this.focus)?.el.classList.add('vp-focus');
+		this.revealPage(this.focus, false);
+		this.onChange?.(this.snapshot());
+	}
+
+	/** Scroll so a page's row is in view (centred if asked, else the least movement). */
+	private revealPage(p: number, center: boolean) {
+		const l = this.layout!;
+		const row = Math.floor(p / l.cols);
+		const y0 = l.rowTops[row];
+		const y1 = y0 + l.rowHeights[row];
+		if (center) this.setTop(y0 - (this.vh - (y1 - y0)) / 2);
+		else if (y0 < this.top + l.gap) this.setTop(y0 - l.gap);
+		else if (y1 > this.top + this.vh - l.gap) this.setTop(y1 - this.vh + l.gap);
+		this.schedule();
+	}
+
+	// ---------------------------------------------------------------- page coordinates
+
+	/** The page point under a client (mouse) position, or null between pages. */
+	pointAt(clientX: number, clientY: number): PagePoint | null {
+		const l = this.layout;
+		if (!l || this.gesture) return null;
+		const r = this.scroller.getBoundingClientRect();
+		const x = clientX - r.left + this.scroller.scrollLeft;
+		const y = clientY - r.top + this.top;
+		const p = pageAtPoint(l, x, y);
+		if (p < 0) return null;
+		const [ux, uy] = unrotatePoint((x - l.lefts[p]) / l.zoom, (y - l.tops[p]) / l.zoom, this.rawSizes[p], this.rotation);
+		return { page: p, x: ux, y: uy };
+	}
+
+	/** A page rectangle (unrotated points) in client coordinates. */
+	clientRect(page: number, r: Rect): DOMRect | null {
+		const l = this.layout;
+		if (!l || page < 0 || page >= this.pageCount) return null;
+		const rr = rotateRect(r, this.rawSizes[page], this.rotation);
+		const b = this.scroller.getBoundingClientRect();
+		const x = b.left + l.lefts[page] + rr[0] * l.zoom - this.scroller.scrollLeft;
+		const y = b.top + l.tops[page] + rr[1] * l.zoom - this.top;
+		return new DOMRect(x, y, (rr[2] - rr[0]) * l.zoom, (rr[3] - rr[1]) * l.zoom);
+	}
+
+	/** Bring a page rectangle into view: centred vertically if it is off screen. */
+	reveal(page: number, r: Rect) {
+		const l = this.layout;
+		if (!l) return;
+		if (this.grid) return this.setFocus(page);
+		const rr = rotateRect(r, this.rawSizes[page], this.rotation);
+		const y0 = l.tops[page] + rr[1] * l.zoom;
+		const y1 = l.tops[page] + rr[3] * l.zoom;
+		const margin = Math.min(80, this.vh / 4);
+		if (y0 < this.top + margin || y1 > this.top + this.vh - margin) this.setTop((y0 + y1) / 2 - this.vh / 2);
+		const x0 = l.lefts[page] + rr[0] * l.zoom;
+		const x1 = l.lefts[page] + rr[2] * l.zoom;
+		const sl = this.scroller.scrollLeft;
+		if (x0 < sl || x1 > sl + this.vw) this.scroller.scrollLeft = (x0 + x1) / 2 - this.vw / 2;
+		this.schedule();
+	}
+
+	/** Redraw the overlays (all visible pages, or the ones listed). */
+	refreshMarks(pages?: Iterable<number>) {
+		if (pages) {
+			for (const p of pages) {
+				const s = this.slots.get(p);
+				if (s) this.drawMarks(s);
+			}
+		} else for (const s of this.slots.values()) this.drawMarks(s);
+	}
+
+	private drawMarks(s: Slot) {
+		const marks = this.marksFor?.(s.page) ?? [];
+		if (!marks.length) {
+			s.marks?.replaceChildren();
+		} else {
+			if (!s.marks) {
+				s.marks = document.createElement('div');
+				s.marks.className = 'vp-marks';
+				s.el.append(s.marks);
+			}
+			const sz = this.sizes[s.page];
+			const raw = this.rawSizes[s.page];
+			const frag = document.createDocumentFragment();
+			for (const m of marks) {
+				const rr = rotateRect(m.r, raw, this.rotation);
+				const d = document.createElement('div');
+				d.className = m.cls;
+				d.style.left = `${(rr[0] / sz.w) * 100}%`;
+				d.style.top = `${(rr[1] / sz.h) * 100}%`;
+				d.style.width = `${((rr[2] - rr[0]) / sz.w) * 100}%`;
+				d.style.height = `${((rr[3] - rr[1]) / sz.h) * 100}%`;
+				if (m.color) d.style.setProperty('--mark', m.color);
+				if (m.label) d.dataset.label = m.label;
+				frag.append(d);
+			}
+			s.marks.replaceChildren(frag);
+		}
+		const badge = this.badgeFor?.(s.page) ?? '';
+		if (badge) {
+			if (!s.badge) {
+				s.badge = document.createElement('div');
+				s.badge.className = 'vp-badge';
+				s.el.append(s.badge);
+			}
+			s.badge.textContent = badge;
+		} else if (s.badge) {
+			s.badge.remove();
+			s.badge = null;
+		}
 	}
 
 	pageTop() {
@@ -308,20 +513,41 @@ export class Viewer {
 		this.gesture = null;
 		const old = this.layout;
 		const anchorTop = g.top + g.ay;
-		const page = pageAt(old, anchorTop);
-		const yPts = (anchorTop - old.tops[page]) / old.zoom;
+		const hit = pageAtPoint(old, g.left + g.ax, anchorTop);
+		const page = hit >= 0 ? hit : pageAt(old, anchorTop);
+		const yPts = (anchorTop - old.rowTops[Math.floor(page / old.cols)]) / old.zoom;
 		const xPts = (g.left + g.ax - old.lefts[page]) / old.zoom;
-		this.applyZoom(this.pendingZoom, page, xPts, yPts, g.ax, g.ay);
+		this.applyZoom(this.pendingZoom, page, xPts, yPts, g.ax, g.ay, true);
 	}
 
-	private applyZoom(z: number, page: number, xPts: number, yPts: number, ax: number, ay: number) {
+	private applyZoom(z: number, page: number, xPts: number, yPts: number, ax: number, ay: number, auto = false) {
+		const old = this.zoom;
 		this.zoom = z;
 		this.layer.style.transform = '';
 		this.pool.bump(isPreview);
+		if (auto && this.prefs.tileOnZoomOut) {
+			// Zooming out until two pages fit switches to the grid; zooming back in leaves it.
+			const fits = gridColumns(this.sizes, z, this.prefs.gap, this.vw);
+			if (!this.grid && z < old && fits >= 2) {
+				this.grid = true;
+				this.focus = page;
+			} else if (this.grid && z > old && fits < 2) {
+				this.grid = false;
+				page = this.focus;
+				yPts = 0;
+				ay = 0;
+			}
+		}
 		this.relayout();
 		const l = this.layout!;
-		this.setTop(l.tops[page] + yPts * z - ay);
-		this.scroller.scrollLeft = l.lefts[page] + xPts * z - ax;
+		if (l.cols > 1) {
+			// Keep the anchor's row under the anchor.
+			const row = Math.floor(page / l.cols);
+			this.setTop(l.rowTops[row] + yPts * z - ay);
+		} else {
+			this.setTop(l.tops[page] + yPts * z - ay);
+			this.scroller.scrollLeft = l.lefts[page] + xPts * z - ax;
+		}
 		// Time to sharp counts from the commit (a zoom need not move scrollTop).
 		this.settleT0 = performance.now();
 		this.update();
@@ -335,8 +561,8 @@ export class Viewer {
 		if (this.gesture) this.commitZoom();
 		this.fit = mode;
 		const ay = this.vh / 2;
-		const page = pageAt(l, this.top + ay);
-		const yPts = (this.top + ay - l.tops[page]) / l.zoom;
+		const page = this.grid ? this.focus : pageAt(l, this.top + ay);
+		const yPts = (this.top + ay - l.rowTops[Math.floor(page / l.cols)]) / l.zoom;
 		const xPts = (this.scroller.scrollLeft + this.vw / 2 - l.lefts[page]) / l.zoom;
 		this.applyZoom(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z)), page, xPts, yPts, this.vw / 2, ay);
 	}
@@ -377,7 +603,7 @@ export class Viewer {
 	}
 
 	snapshot(zoom = this.zoom): ViewerSnapshot {
-		return { page: this.currentPage, pageCount: this.pageCount, zoom, rotation: this.rotation };
+		return { page: this.currentPage, pageCount: this.pageCount, zoom, rotation: this.rotation, grid: this.grid, cols: this.cols };
 	}
 
 	// ---------------------------------------------------------------- events
@@ -423,8 +649,12 @@ export class Viewer {
 		if (this.fit === 'width') this.zoom = fitWidthZoom(this.sizes, pos.page, w, this.prefs.gap);
 		else if (this.fit === 'height') this.zoom = fitHeightZoom(this.sizes, pos.page, h, this.prefs.gap);
 		this.pool.bump(isPreview);
+		// A resize (a scroll bar appearing, too) keeps the grid's outline where it was.
+		const focus = this.focus;
 		this.relayout();
 		this.goto(pos);
+		this.focus = focus;
+		this.slots.forEach((s) => this.placeSlot(s));
 	}
 
 	private schedule() {
@@ -464,8 +694,12 @@ export class Viewer {
 		this.dpr = window.devicePixelRatio || 1;
 		const top = this.top;
 		const [va, vb] = visibleRange(l, top, top + this.vh);
-		const [na, nb] = visibleRange(l, top - 2 * this.vh, top + 3 * this.vh);
-		const fast = this.fast();
+		// The grid shows many pages per screen: keep fewer screens of slots around it.
+		const around = l.cols > 1 ? 1 : 2;
+		const [na, nb] = visibleRange(l, top - around * this.vh, top + (around + 1) * this.vh);
+		// Grid cells no bigger than a preview are filled from previews only.
+		const previewOnly = this.zoom <= this.prefs.previewScale * 1.05;
+		const fast = this.fast() || previewOnly;
 		const keep = new Set<number>();
 		for (let p = na; p <= nb; p++) keep.add(p);
 		for (const [p, s] of this.slots) {
@@ -503,6 +737,11 @@ export class Viewer {
 		this.onChange?.(this.snapshot());
 	}
 
+	/** True when visible pages show previews by design (small grid cells). */
+	private get previewOnly() {
+		return this.zoom <= this.prefs.previewScale * 1.05;
+	}
+
 	private makeSlot(p: number): Slot {
 		const el = document.createElement('div');
 		el.className = 'vp-page';
@@ -510,10 +749,12 @@ export class Viewer {
 		const base = document.createElement('canvas');
 		base.className = 'vp-base';
 		el.append(base);
-		const s: Slot = { page: p, el, base, baseKey: null, baseQuality: 0, tiles: new Map() };
+		const s: Slot = { page: p, el, base, baseKey: null, baseQuality: 0, tiles: new Map(), marks: null, badge: null };
+		if (this.grid && p === this.focus) el.classList.add('vp-focus');
 		this.placeSlot(s);
 		this.layer.append(el);
 		this.slots.set(p, s);
+		this.drawMarks(s);
 		return s;
 	}
 
@@ -526,6 +767,7 @@ export class Viewer {
 		s.el.style.left = `${l.lefts[p]}px`;
 		s.el.style.width = `${l.widths[p]}px`;
 		s.el.style.height = `${l.heights[p]}px`;
+		s.el.classList.toggle('vp-focus', this.grid && p === this.focus);
 	}
 
 	private drawBest(s: Slot) {
@@ -557,8 +799,9 @@ export class Viewer {
 			this.stats.maxBlankMs = Math.max(this.stats.maxBlankMs, performance.now() - t0);
 			this.blankSince.delete(s.page);
 		}
-		if (s.baseQuality < 2 || !this.layout) return;
-		if (!this.stats.firstSharpMs && this.loadT0) {
+		if (!this.layout) return;
+		if (s.baseQuality < 2 && !this.previewOnly) return;
+		if (!this.stats.firstSharpMs && this.loadT0 && s.baseQuality === 2) {
 			this.stats.firstSharpMs = performance.now() - this.loadT0;
 			performance.mark('vimpdf:first-sharp');
 		}
@@ -566,7 +809,7 @@ export class Viewer {
 			const [va, vb] = visibleRange(this.layout, this.top, this.top + this.vh);
 			for (let p = va; p <= vb; p++) {
 				const v = this.slots.get(p);
-				if (!v || (v.baseQuality < 2 && !this.tiled(p))) return;
+				if (!v || (v.baseQuality < (this.previewOnly ? 1 : 2) && !this.tiled(p))) return;
 			}
 			this.stats.settleMs = performance.now() - this.settleT0;
 			this.settleT0 = 0;

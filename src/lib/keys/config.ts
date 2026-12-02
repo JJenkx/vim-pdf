@@ -91,7 +91,18 @@ export function keysFor(bindings: Binding[], command: string): Binding[] {
 
 // ------------------------------------------------------------------ prefs
 
-export interface Prefs {
+type Letter = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's' | 't' | 'u' | 'v' | 'w' | 'x' | 'y' | 'z';
+export const LETTERS = 'abcdefghijklmnopqrstuvwxyz'.split('') as Letter[];
+type HighlightColors = Record<`highlight_color_${Letter}`, string>;
+
+// Highlight types a-g get distinct colours; the rest repeat them.
+const PALETTE = ['1.00 0.89 0.30', '0.56 0.93 0.56', '0.53 0.78 1.00', '1.00 0.60 0.80', '1.00 0.70 0.35', '0.78 0.62 1.00', '0.45 0.92 0.90'];
+const HIGHLIGHT_DEFAULTS = Object.fromEntries(LETTERS.map((l, i) => [`highlight_color_${l}`, PALETTE[i % PALETTE.length]])) as HighlightColors;
+const HIGHLIGHT_DOCS = Object.fromEntries(
+	LETTERS.map((l) => [`highlight_color_${l}`, `Colour of highlight type ${l}: three numbers 0 to 1`]),
+) as Record<keyof HighlightColors, string>;
+
+export interface Prefs extends HighlightColors {
 	leader: string;
 	which_key_enabled: boolean;
 	which_key_delay: number;
@@ -107,7 +118,11 @@ export interface Prefs {
 	custom_background_color: string;
 	custom_text_color: string;
 	tile_on_zoom_out: boolean;
+	grid_columns: number;
 	should_show_status_bar: boolean;
+	/** Selecting text with the mouse highlights it at once (toggle_select_highlight). */
+	select_highlight: boolean;
+	select_highlight_type: string;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -126,7 +141,11 @@ export const DEFAULT_PREFS: Prefs = {
 	custom_background_color: '0.18 0.20 0.25',
 	custom_text_color: '0.90 0.90 0.85',
 	tile_on_zoom_out: true,
+	grid_columns: 4,
 	should_show_status_bar: true,
+	select_highlight: false,
+	select_highlight_type: 'a',
+	...HIGHLIGHT_DEFAULTS,
 };
 
 export const PREF_DOCS: Record<keyof Prefs, string> = {
@@ -144,8 +163,12 @@ export const PREF_DOCS: Record<keyof Prefs, string> = {
 	dark_mode_contrast: 'Contrast in dark mode, 0 to 1',
 	custom_background_color: 'Background colour for custom colour mode: three numbers 0 to 1',
 	custom_text_color: 'Text colour for custom colour mode: three numbers 0 to 1',
-	tile_on_zoom_out: 'Tile pages into a grid when zooming out (phase 3)',
+	tile_on_zoom_out: 'Tile pages into a grid when zooming out until two fit side by side (1 or 0)',
+	grid_columns: 'Columns when Leader g turns the grid on at a large zoom',
 	should_show_status_bar: 'Show the status bar (1 or 0)',
+	select_highlight: 'Highlight text as soon as it is selected with the mouse (1 or 0)',
+	select_highlight_type: 'Highlight type (a-z) used by select_highlight',
+	...HIGHLIGHT_DOCS,
 };
 
 export function parsePrefsConfig(text: string): { prefs: Partial<Prefs>; issues: ConfigIssue[] } {
@@ -181,6 +204,10 @@ export function parsePrefsConfig(text: string): { prefs: Partial<Prefs>; issues:
 			}
 			(prefs as Record<string, unknown>)[key] = n;
 		} else {
+			if (key === 'select_highlight_type' && !/^[a-z]$/.test(value.trim())) {
+				issues.push({ line: i + 1, message: `${name} must be a letter a-z` });
+				continue;
+			}
 			if (key === 'leader') {
 				try {
 					if (parseKeys(value.trim()).length !== 1) throw new KeyParseError('leader must be one key');

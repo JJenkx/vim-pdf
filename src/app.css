@@ -67,6 +67,86 @@ body,
 	width: 100%;
 	height: 100%;
 }
+/* Overlays drawn over a page: search matches, highlights, selection, keyboard hints.
+   Positions are percentages of the page, so zooming needs no redraw. */
+.vp-marks {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	pointer-events: none;
+}
+.vp-marks > div {
+	position: absolute;
+	background: var(--mark);
+	border-radius: 1px;
+}
+.vp-marks > .m-hit {
+	--mark: rgb(255 210 0 / 0.4);
+}
+.vp-marks > .m-hit-cur {
+	--mark: rgb(255 120 0 / 0.45);
+	box-shadow: 0 0 0 2px rgb(255 120 0 / 0.9);
+}
+.vp-marks > .m-hl {
+	--mark: rgb(255 230 0 / 0.38);
+}
+.vp-marks > .m-hl-cur {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.vp-marks > .m-sel {
+	--mark: rgb(60 130 255 / 0.32);
+}
+.vp-marks > .m-link {
+	--mark: rgb(60 130 255 / 0.12);
+	box-shadow: inset 0 -2px 0 rgb(60 130 255 / 0.6);
+}
+.vp-marks > .m-bookmark {
+	--mark: transparent;
+	border-left: 3px solid var(--warn);
+}
+.vp-marks > .m-portal {
+	--mark: transparent;
+	border-left: 3px solid #9ece6a;
+}
+.vp-marks > .m-hint {
+	--mark: transparent;
+	overflow: visible;
+	/* The label sits at the target's top-left corner. */
+	display: flex;
+	align-items: flex-start;
+	padding: 0;
+	font: bold 12px/1 var(--mono);
+	white-space: nowrap;
+	text-transform: uppercase;
+	color: transparent;
+}
+.vp-marks > .m-hint::before {
+	content: attr(data-label);
+	padding: 1px 3px;
+	border: 1px solid #b08800;
+	border-radius: 3px;
+	background: #ffd84a;
+	color: #000;
+	transform: translate(-2px, -2px);
+}
+.vp-badge {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	z-index: 3;
+	padding: 1px 6px;
+	border-radius: 9px;
+	background: rgb(255 120 0 / 0.92);
+	color: #000;
+	font: bold 12px/1.4 var(--mono);
+	pointer-events: none;
+}
+/* The grid's focused page. Box shadow, not outline: the page clips its paint. */
+.vp-page.vp-focus {
+	box-shadow:
+		0 0 0 3px var(--accent),
+		0 1px 4px rgb(0 0 0 / 0.5);
+}
 .no-scrollbar .vp-scroller {
 	scrollbar-width: none;
 }

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
 	computeLayout,
+	gridColumns,
+	gridZoom,
+	pageAtPoint,
+	rotateRect,
+	unrotatePoint,
 	pageAt,
 	positionFromScroll,
 	scrollFromPosition,
@@ -56,5 +61,45 @@ describe('layout', () => {
 			'512,512,512,488',
 			'1024,512,176,488',
 		]);
+	});
+});
+
+describe('grid layout', () => {
+	const sizes = Array.from({ length: 7 }, (_, i) => ({ w: 100, h: i === 4 ? 50 : 200 }));
+
+	it('places pages in rows and centres short pages in their row', () => {
+		const g = computeLayout(sizes, 1, 10, 1000, 3);
+		expect(g.cols).toBe(3);
+		expect(g.rowTops.length).toBe(3);
+		expect(g.tops[3]).toBe(g.rowTops[1]);
+		expect(g.tops[4]).toBe(g.rowTops[1] + 75);
+		expect(g.lefts[1] - g.lefts[0]).toBe(110);
+		expect(pageAt(g, g.rowTops[1] + 5)).toBe(3);
+		expect(visibleRange(g, 0, g.rowTops[2] + 1)).toEqual([0, 6]);
+		expect(pageAtPoint(g, g.lefts[4] + 5, g.tops[4] + 5)).toBe(4);
+		expect(pageAtPoint(g, g.lefts[4] + 5, g.rowTops[1] + 2)).toBe(-1);
+	});
+
+	it('round-trips positions and computes columns', () => {
+		const g = computeLayout(sizes, 0.5, 10, 1000, 4);
+		const pos = positionFromScroll(g, g.rowTops[1] + 20, 0, 1000);
+		expect(pos.page).toBe(4);
+		expect(scrollFromPosition(g, pos, 1000).top).toBeCloseTo(g.rowTops[1] + 20);
+		expect(gridColumns(sizes, 1, 10, 1000)).toBe(9);
+		expect(gridColumns(sizes, gridZoom(sizes, 4, 10, 1000), 10, 1000)).toBe(4);
+	});
+});
+
+describe('rotation', () => {
+	const raw = { w: 100, h: 200 };
+	it('rotates rectangles and points consistently', () => {
+		expect(rotateRect([10, 20, 30, 40], raw, 0)).toEqual([10, 20, 30, 40]);
+		expect(rotateRect([10, 20, 30, 40], raw, 90)).toEqual([160, 10, 180, 30]);
+		expect(rotateRect([10, 20, 30, 40], raw, 180)).toEqual([70, 160, 90, 180]);
+		expect(rotateRect([10, 20, 30, 40], raw, 270)).toEqual([20, 70, 40, 90]);
+		for (const rot of [0, 90, 180, 270]) {
+			const [x, y] = rotateRect([10, 20, 10, 20], raw, rot);
+			expect(unrotatePoint(x, y, raw, rot)).toEqual([10, 20]);
+		}
 	});
 });

@@ -20,6 +20,61 @@ export interface DocRecord {
 	outline?: OutlineEntry[];
 	/** Stored unencrypted, by decision (see the plan). */
 	password?: string;
+	/** Text extraction finished for every page (search and the library index are complete). */
+	textDone?: boolean;
+	/** Pages with no text layer (scanned); flagged in the library when most pages are. */
+	textless?: number;
+}
+
+/** A range of characters on one page, in the page's raw text (end exclusive). */
+export interface TextSpan {
+	page: number;
+	start: number;
+	end: number;
+}
+
+export interface BookmarkRecord {
+	id?: number;
+	hash: string;
+	position: Position;
+	text: string;
+	created: number;
+}
+
+export interface HighlightRecord {
+	id?: number;
+	hash: string;
+	/** Highlight type, a-z; each has a colour (prefs). */
+	type: string;
+	spans: TextSpan[];
+	/** Rectangles per page, x0 y0 x1 y1 in points from the page's top-left (unrotated). */
+	rects: { page: number; r: number[] }[];
+	text: string;
+	created: number;
+}
+
+export interface PortalRecord {
+	id?: number;
+	/** Source document and position. */
+	src: string;
+	srcPos: Position;
+	dst: string;
+	dstPos: Position;
+	dstZoom?: number;
+	created: number;
+}
+
+export interface TextRecord {
+	hash: string;
+	page: number;
+	text: string;
+}
+
+/** Library index: the pages of one document containing one term. */
+export interface IndexRecord {
+	hash: string;
+	term: string;
+	pages: Uint32Array;
 }
 
 export interface MarkRecord {
@@ -48,16 +103,12 @@ export interface ConfigRecord {
 interface Schema extends DBSchema {
 	documents: { key: string; value: DocRecord; indexes: { lastOpened: number } };
 	marks: { key: [string, string]; value: MarkRecord };
-	bookmarks: { key: number; value: Record<string, unknown> & { hash: string }; indexes: { hash: string } };
-	highlights: {
-		key: number;
-		value: Record<string, unknown> & { hash: string; type: string };
-		indexes: { hash: string; type: [string, string] };
-	};
-	portals: { key: number; value: Record<string, unknown> & { src: string }; indexes: { src: string } };
+	bookmarks: { key: number; value: BookmarkRecord; indexes: { hash: string } };
+	highlights: { key: number; value: HighlightRecord; indexes: { hash: string; type: [string, string] } };
+	portals: { key: number; value: PortalRecord; indexes: { src: string } };
 	history: { key: number; value: HistoryRecord; indexes: { hash: string } };
-	text: { key: [string, number]; value: { hash: string; page: number; text: string; boxes: Float32Array } };
-	index: { key: [string, string]; value: { hash: string; term: string; data: unknown } };
+	text: { key: [string, number]; value: TextRecord };
+	index: { key: [string, string]; value: IndexRecord; indexes: { term: string } };
 	config: { key: string; value: ConfigRecord };
 }
 
@@ -66,23 +117,29 @@ export const HISTORY_LIMIT = 1000;
 let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 
 export function db(): Promise<IDBPDatabase<Schema>> {
-	dbp ??= openDB<Schema>('vim-pdf', 1, {
-		upgrade(d) {
-			const docs = d.createObjectStore('documents', { keyPath: 'hash' });
-			docs.createIndex('lastOpened', 'lastOpened');
-			d.createObjectStore('marks', { keyPath: ['hash', 'letter'] });
-			d.createObjectStore('bookmarks', { keyPath: 'id', autoIncrement: true }).createIndex('hash', 'hash');
-			const hl = d.createObjectStore('highlights', { keyPath: 'id', autoIncrement: true });
-			hl.createIndex('hash', 'hash');
-			hl.createIndex('type', ['hash', 'type']);
-			d.createObjectStore('portals', { keyPath: 'id', autoIncrement: true }).createIndex('src', 'src');
-			d.createObjectStore('history', { keyPath: 'id', autoIncrement: true }).createIndex('hash', 'hash');
-			d.createObjectStore('text', { keyPath: ['hash', 'page'] });
-			d.createObjectStore('index', { keyPath: ['hash', 'term'] });
-			d.createObjectStore('config', { keyPath: 'name' });
+	dbp ??= openDB<Schema>('vim-pdf', 2, {
+		upgrade(d, oldVersion, _newVersion, tx) {
+			if (oldVersion < 1) createV1(d);
+			// v2: look up the library index by term.
+			if (oldVersion < 2) tx.objectStore('index').createIndex('term', 'term');
 		},
 	});
 	return dbp;
+}
+
+function createV1(d: IDBPDatabase<Schema>) {
+	const docs = d.createObjectStore('documents', { keyPath: 'hash' });
+	docs.createIndex('lastOpened', 'lastOpened');
+	d.createObjectStore('marks', { keyPath: ['hash', 'letter'] });
+	d.createObjectStore('bookmarks', { keyPath: 'id', autoIncrement: true }).createIndex('hash', 'hash');
+	const hl = d.createObjectStore('highlights', { keyPath: 'id', autoIncrement: true });
+	hl.createIndex('hash', 'hash');
+	hl.createIndex('type', ['hash', 'type']);
+	d.createObjectStore('portals', { keyPath: 'id', autoIncrement: true }).createIndex('src', 'src');
+	d.createObjectStore('history', { keyPath: 'id', autoIncrement: true }).createIndex('hash', 'hash');
+	d.createObjectStore('text', { keyPath: ['hash', 'page'] });
+	d.createObjectStore('index', { keyPath: ['hash', 'term'] });
+	d.createObjectStore('config', { keyPath: 'name' });
 }
 
 // ---------------------------------------------------------------- documents
@@ -111,7 +168,7 @@ export async function listDocs(): Promise<DocRecord[]> {
 
 export async function deleteDocData(hash: string) {
 	const d = await db();
-	const tx = d.transaction(['documents', 'marks', 'history', 'text', 'index'], 'readwrite');
+	const tx = d.transaction(['documents', 'marks', 'history', 'text', 'index', 'bookmarks', 'highlights', 'portals'], 'readwrite');
 	await tx.objectStore('documents').delete(hash);
 	for await (const c of tx.objectStore('marks').iterate()) {
 		if (c.value.hash === hash || c.value.doc === hash) await c.delete();
@@ -119,7 +176,83 @@ export async function deleteDocData(hash: string) {
 	for await (const c of tx.objectStore('history').index('hash').iterate(hash)) await c.delete();
 	await tx.objectStore('text').delete(IDBKeyRange.bound([hash, -Infinity], [hash, Infinity]));
 	await tx.objectStore('index').delete(IDBKeyRange.bound([hash, ''], [hash, '￿']));
+	for await (const c of tx.objectStore('bookmarks').index('hash').iterate(hash)) await c.delete();
+	for await (const c of tx.objectStore('highlights').index('hash').iterate(hash)) await c.delete();
+	for await (const c of tx.objectStore('portals').index('src').iterate(hash)) await c.delete();
+	// Portals from other documents into this one lose their target.
+	for await (const c of tx.objectStore('portals').iterate()) if (c.value.dst === hash) await c.delete();
 	await tx.done;
+}
+
+// ---------------------------------------------------------------- text and library index
+
+export async function getTexts(hash: string): Promise<TextRecord[]> {
+	return (await db()).getAll('text', IDBKeyRange.bound([hash, -Infinity], [hash, Infinity]));
+}
+
+export async function putTexts(records: TextRecord[]) {
+	const tx = (await db()).transaction('text', 'readwrite');
+	for (const r of records) void tx.store.put(r);
+	await tx.done;
+}
+
+/** Replace a document's index records. */
+export async function putIndex(hash: string, records: IndexRecord[]) {
+	const tx = (await db()).transaction('index', 'readwrite');
+	await tx.store.delete(IDBKeyRange.bound([hash, ''], [hash, '\uffff']));
+	for (const r of records) void tx.store.put(r);
+	await tx.done;
+}
+
+/** Index records for a term, or every term starting with it. */
+export async function lookupTerm(term: string, prefix: boolean): Promise<IndexRecord[]> {
+	const range = prefix ? IDBKeyRange.bound(term, term + '\uffff') : IDBKeyRange.only(term);
+	return (await db()).getAllFromIndex('index', 'term', range);
+}
+
+// ---------------------------------------------------------------- bookmarks, highlights, portals
+
+export async function addBookmark(rec: BookmarkRecord): Promise<number> {
+	return (await db()).add('bookmarks', rec);
+}
+
+export async function listBookmarks(hash?: string): Promise<BookmarkRecord[]> {
+	const d = await db();
+	return hash ? d.getAllFromIndex('bookmarks', 'hash', hash) : d.getAll('bookmarks');
+}
+
+export async function deleteBookmark(id: number) {
+	await (await db()).delete('bookmarks', id);
+}
+
+export async function addHighlight(rec: HighlightRecord): Promise<number> {
+	return (await db()).add('highlights', rec);
+}
+
+export async function listHighlights(hash?: string): Promise<HighlightRecord[]> {
+	const d = await db();
+	return hash ? d.getAllFromIndex('highlights', 'hash', hash) : d.getAll('highlights');
+}
+
+export async function deleteHighlight(id: number) {
+	await (await db()).delete('highlights', id);
+}
+
+export async function addPortal(rec: PortalRecord): Promise<number> {
+	return (await db()).add('portals', rec);
+}
+
+export async function putPortal(rec: PortalRecord) {
+	await (await db()).put('portals', rec);
+}
+
+export async function listPortals(hash?: string): Promise<PortalRecord[]> {
+	const d = await db();
+	return hash ? d.getAllFromIndex('portals', 'src', hash) : d.getAll('portals');
+}
+
+export async function deletePortal(id: number) {
+	await (await db()).delete('portals', id);
 }
 
 // ---------------------------------------------------------------- marks

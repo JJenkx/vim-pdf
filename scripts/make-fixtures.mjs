@@ -7,7 +7,9 @@ const out = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
 mkdirSync(out, { recursive: true });
 
 /** Build a PDF: pages of text, an outline, an optional landscape page. */
-function makePdf({ pages, title, chapters = [], landscapeAt = -1, paddingBytes = 0 }) {
+// extra: { [pageIndex]: string[] } lines drawn near the top of a page.
+// links: [{ page, rect: [x0, y0, x1, y1] (PDF coordinates), to?: pageIndex, uri? }]
+function makePdf({ pages, title, chapters = [], landscapeAt = -1, paddingBytes = 0, extra = {}, links = [] }) {
 	const objs = [];
 	const add = (s) => {
 		objs.push(s);
@@ -27,15 +29,26 @@ function makePdf({ pages, title, chapters = [], landscapeAt = -1, paddingBytes =
 		for (let l = 0; l < 30; l++) {
 			text += `BT /F1 11 Tf 72 ${h - 200 - l * 16} Td (Line ${l + 1} of page ${i + 1}. The quick brown fox jumps over the lazy dog.) Tj ET\n`;
 		}
+		(extra[i] ?? []).forEach((line, k) => {
+			text += `BT /F1 11 Tf 300 ${h - 60 - k * 14} Td (${line}) Tj ET\n`;
+		});
 		// A coloured block so dark and custom modes are visible in screenshots.
 		text += `0.2 0.5 0.8 rg 72 60 120 40 re f\n`;
 		const stream = add(`<< /Length ${text.length} >>\nstream\n${text}endstream`);
-		pageIds.push(
-			add(
-				`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${w} ${h}] /Contents ${stream} 0 R /Resources << /Font << /F1 ${font} 0 R >> >> >>`,
-			),
-		);
+		pageIds.push(add({ w, h, stream }));
 	}
+	pageIds.forEach((id, i) => {
+		const { w, h, stream } = objs[id - 1];
+		const annots = links
+			.filter((l) => l.page === i)
+			.map((l) => {
+				const action = l.uri ? `/A << /S /URI /URI (${l.uri}) >>` : `/Dest [${pageIds[l.to]} 0 R /XYZ 0 ${l.y ?? 792} 0]`;
+				return add(`<< /Type /Annot /Subtype /Link /Rect [${l.rect.join(' ')}] /Border [0 0 0] ${action} >>`);
+			});
+		const annotList = annots.length ? ` /Annots [${annots.map((a) => `${a} 0 R`).join(' ')}]` : '';
+		objs[id - 1] =
+			`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${w} ${h}] /Contents ${stream} 0 R /Resources << /Font << /F1 ${font} 0 R >> >>${annotList} >>`;
+	});
 	objs[pagesObj - 1] = `<< /Type /Pages /Kids [${pageIds.map((p) => `${p} 0 R`).join(' ')}] /Count ${pages} >>`;
 	let outlines = '';
 	if (chapters.length) {
@@ -83,6 +96,17 @@ const paper = makePdf({
 		{ page: 9, title: 'Method' },
 		{ page: 15, title: 'Results' },
 		{ page: 21, title: 'Conclusion' },
+	],
+	// Distinct text for search, references for smart jump, links for hints.
+	extra: {
+		2: ['As shown in Figure 2, see reference [3].', 'Details at https://example.com/paper.', 'A long hyphen-', 'ated word.'],
+		11: ['Figure 2: A zebra crossing.'],
+		17: ['Zebra stripes, again.'],
+		22: ['References', '[3] A. Author. A study of zebras. 2020.'],
+	},
+	links: [
+		{ page: 2, rect: [300, 720, 395, 734], to: 11, y: 740 },
+		{ page: 2, rect: [355, 706, 520, 720], uri: 'https://example.com/paper' },
 	],
 });
 writeFileSync(out + 'paper.pdf', paper);

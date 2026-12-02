@@ -11,6 +11,7 @@
 	import Confirm from './components/Confirm.svelte';
 	import ConfigEditor from './components/ConfigEditor.svelte';
 	import SafariNotice from './components/SafariNotice.svelte';
+	import SearchBar from './components/SearchBar.svelte';
 
 	const app = new AppController();
 	// Exposed for end-to-end tests and debugging from the console.
@@ -113,6 +114,8 @@
 		<Prompt {app} title={app.panel.title} placeholder={app.panel.placeholder} input={app.panel.input} onSubmit={app.panel.onSubmit} />
 	{:else if app.panel.kind === 'confirm'}
 		<Confirm {app} text={app.panel.text} onYes={app.panel.onYes} />
+	{:else if app.panel.kind === 'search'}
+		<SearchBar {app} kind={app.panel.search} />
 	{:else if app.panel.kind === 'config'}
 		<ConfigEditor {app} name={app.panel.name} text={app.panel.text} readonly={app.panel.readonly} issues={app.panel.issues} />
 	{/if}

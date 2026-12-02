@@ -247,8 +247,8 @@ export class MupdfEngine implements PdfEngine {
 		if (!doc) return [];
 		const out: LinkInfo[] = [];
 		let links;
-		let ox = 0;
-		let oy = 0;
+		let ox: number;
+		let oy: number;
 		try {
 			const page = this.page(pageIndex);
 			[ox, oy] = page.getBounds();

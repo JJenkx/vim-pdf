@@ -4,6 +4,7 @@
 
 import sioyekKeys from '../../third_party/sioyek/keys.config?raw';
 import overrideKeys from './keys/overrides.config?raw';
+import gridKeys from './keys/grid.config?raw';
 import { COMMANDS, laterLabel } from './commands/registry';
 import type { OutlineEntry } from './engine/types';
 import { fuzzyFilter } from './fuzzy';
@@ -38,6 +39,10 @@ import { deleteDoc, storageEstimate } from './storage/opfs';
 import type { Position } from './viewer/layout';
 import { DEFAULT_VIEWER_PREFS, Viewer } from './viewer/viewer';
 import { RenderPool } from './workers/pool';
+import { TextClient, type TextProgress } from './workers/text-client';
+import { PageTextCache } from './text/page-cache';
+import { Search, type SearchKind } from './features/search.svelte';
+import type { PageMark } from './viewer/viewer';
 import type { FromHash, ToHash } from './workers/protocol';
 import { spawnWorker } from './workers/spawn';
 import hashWorkerUrl from './workers/hash.worker.ts?worker&url';
@@ -70,6 +75,7 @@ export type Panel =
 			onSubmit: (value: string) => void;
 	  }
 	| { kind: 'config'; name: string; text: string; readonly: boolean; issues: ConfigIssue[] }
+	| { kind: 'search'; search: SearchKind }
 	| { kind: 'confirm'; text: string; onYes: () => void };
 
 export const KEYS_USER = 'keys_user.config';
@@ -118,10 +124,16 @@ export class AppController {
 	updateReady: (() => void) | null = $state.raw(null);
 	storage: { usage: number; quota: number } | null = $state.raw(null);
 	lastJumpMs = $state(0);
+	grid = $state(false);
+	textProgress: TextProgress | null = $state.raw(null);
 
 	// ---- non-reactive internals
 	viewer: Viewer | null = null;
 	pool: RenderPool | null = null;
+	text: TextClient | null = null;
+	/** Character boxes of recently used pages (selection, highlights, matches). */
+	readonly chars = new PageTextCache(() => this.text);
+	readonly search = new Search(this);
 	engine: KeyEngine;
 	private hashWorker: Worker | null = null;
 	// Plain Map on purpose: pending worker replies are not view state.
@@ -141,7 +153,11 @@ export class AppController {
 		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000, holdPrefixes: true });
 		this.engine.onInvoke = (inv) => this.invoke(inv);
 		this.engine.onPending = (p) => this.setPending(p);
-		this.engine.onEscape = () => this.closePanel();
+		this.engine.onEscape = () => {
+			this.closePanel();
+			this.search.hide();
+		};
+		this.search.chapterRange = () => this.chapterRange();
 	}
 
 	// ================================================================ setup
@@ -153,13 +169,41 @@ export class AppController {
 			...DEFAULT_VIEWER_PREFS,
 			gap: this.prefs.page_separator_width,
 			cacheBytes: this.prefs.bitmap_cache_mb * 1024 * 1024,
+			tileOnZoomOut: this.prefs.tile_on_zoom_out,
+			gridColumns: this.prefs.grid_columns,
 		});
 		this.viewer.onChange = (s) => {
 			this.page = s.page;
 			this.pageCount = s.pageCount;
 			this.zoom = s.zoom;
+			if (this.grid !== s.grid) {
+				this.grid = s.grid;
+				this.engine.mode = s.grid ? 'grid' : 'normal';
+				// Match counts appear on grid cells only.
+				this.viewer?.refreshMarks();
+			}
 			this.queueSave();
 		};
+		this.viewer.marksFor = (p) => this.marksFor(p);
+		this.viewer.badgeFor = (p) => {
+			if (!this.viewer?.grid) return '';
+			const n = this.search.countOn(p);
+			return n ? String(n) : '';
+		};
+		this.text = new TextClient();
+		this.text.onProgress = (p) => {
+			if (p.hash === this.hash) this.textProgress = p;
+		};
+		this.chars.onLoad = (p) => this.viewer?.refreshMarks([p]);
+		this.viewer.scroller.addEventListener('click', (e) => {
+			const v = this.viewer;
+			if (!v?.grid) return;
+			const pt = v.pointAt(e.clientX, e.clientY);
+			if (!pt) return;
+			// Click outlines a page; a second click on it opens it in one column.
+			if (v.focus === pt.page && e.detail >= 2) v.setGrid(false);
+			else v.setFocus(pt.page);
+		});
 		host.addEventListener('mousemove', (e) => {
 			const r = this.viewer!.scroller.getBoundingClientRect();
 			this.mouse = { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -167,8 +211,10 @@ export class AppController {
 		return () => {
 			this.viewer?.destroy();
 			this.pool?.terminate();
+			this.text?.terminate();
 			this.viewer = null;
 			this.pool = null;
+			this.text = null;
 		};
 	}
 
@@ -230,8 +276,15 @@ export class AppController {
 			sequenceTimeout: this.prefs.sequence_timeout,
 			holdPrefixes: this.prefs.which_key_enabled,
 		};
-		this.engine.setBindings(this.bindings);
-		if (this.viewer) this.viewer.prefs = { ...this.viewer.prefs, gap: this.prefs.page_separator_width };
+		const grid = mergeKeyLayers([{ bindings: this.bindings, unbinds: [], issues: [] }, parseKeysConfig(gridKeys)]);
+		this.engine.setBindings(this.bindings, { grid });
+		if (this.viewer)
+			this.viewer.prefs = {
+				...this.viewer.prefs,
+				gap: this.prefs.page_separator_width,
+				tileOnZoomOut: this.prefs.tile_on_zoom_out,
+				gridColumns: Math.max(2, Math.round(this.prefs.grid_columns)),
+			};
 	}
 
 	// ================================================================ keys
@@ -412,6 +465,41 @@ export class AppController {
 				v!.rotate(-90 * n);
 				break;
 
+			case 'toggle_grid':
+				v!.setGrid(!v!.grid);
+				break;
+			case 'grid_left':
+				v!.moveFocus(-n);
+				break;
+			case 'grid_right':
+				v!.moveFocus(n);
+				break;
+			case 'grid_down':
+				v!.moveFocus(v!.cols * n);
+				break;
+			case 'grid_up':
+				v!.moveFocus(-v!.cols * n);
+				break;
+			case 'grid_open':
+				v!.setGrid(false);
+				break;
+
+			case 'search':
+				this.openSearch('plain');
+				break;
+			case 'regex_search':
+				this.openSearch('regex');
+				break;
+			case 'chapter_search':
+				this.openSearch('chapter');
+				break;
+			case 'next_item':
+				this.search.step(n);
+				break;
+			case 'previous_item':
+				this.search.step(-n);
+				break;
+
 			case 'goto_toc':
 				this.openToc();
 				break;
@@ -506,7 +594,7 @@ export class AppController {
 	// ================================================================ history (jump list)
 
 	/** Record the current state before a jump, Sioyek style: forward states are discarded. */
-	private recordJump() {
+	recordJump() {
 		if (!this.viewer || !this.hash) return;
 		const st = { hash: this.hash, position: this.viewer.position };
 		this.jumps.length = this.jumpIdx;
@@ -599,6 +687,30 @@ export class AppController {
 		this.jump(() => this.viewer!.gotoPage(target));
 	}
 
+	// ================================================================ search and overlays
+
+	private openSearch(kind: SearchKind) {
+		this.search.begin(kind);
+		if (kind === 'chapter' && !this.search.scope) return this.flash('This document has no table of contents');
+		this.panel = { kind: 'search', search: kind };
+	}
+
+	/** The current chapter's pages, from the outline entry at or before the current page. */
+	private chapterRange(): [number, number] | null {
+		const cur = this.viewer?.currentPage ?? 0;
+		const starts = this.outline.map((o) => o.page).filter((p) => p >= 0);
+		if (!starts.length) return null;
+		const from = Math.max(0, ...starts.filter((p) => p <= cur));
+		const after = starts.filter((p) => p > cur);
+		const to = after.length ? Math.min(...after) - 1 : this.pageCount - 1;
+		return [from, Math.max(from, to)];
+	}
+
+	/** Everything drawn over a page. */
+	private marksFor(page: number): PageMark[] {
+		return this.search.marks(page);
+	}
+
 	// ================================================================ panels
 
 	closePanel() {
@@ -681,6 +793,7 @@ export class AppController {
 				this.closePanel();
 				// Records first, so nothing (a quick Space b, a final position save) can still see them.
 				this.docs = this.docs.filter((x) => x.hash !== hash);
+				this.text?.forget(hash);
 				await deleteDocData(hash);
 				if (hash === this.hash) this.closeDocument(false);
 				await deleteDoc(hash);
@@ -817,12 +930,16 @@ export class AppController {
 		info = { ...info, lastOpened: Date.now() };
 		await putDoc(info);
 		if (this.hash && this.hash !== hash) this.pool.close(this.hash);
+		this.chars.clear();
+		this.search.clear();
+		this.textProgress = null;
 		this.hash = hash;
 		this.title = info.title || info.fileName;
 		this.outline = info.outline ?? [];
 		document.title = `${this.title} — Vim PDF`;
 		const pos = opts.position ?? (opts.keepPosition && this.viewer ? this.viewer.position : info.position);
 		this.viewer.load(hash, info.sizes!, pos, opts.keepPosition ? this.viewer.zoom : info.zoom);
+		this.text?.open(hash, info.pageCount, pos?.page ?? 0, password);
 		this.pageCount = info.pageCount;
 		this.docs = await listDocs();
 		this.marks = await listMarks(hash);
@@ -852,6 +969,10 @@ export class AppController {
 		if (!this.hash) return;
 		if (save) this.saveNow();
 		this.pool?.close(this.hash);
+		this.text?.close();
+		this.chars.clear();
+		this.search.clear();
+		this.textProgress = null;
 		this.viewer?.clear();
 		this.hash = '';
 		this.title = '';

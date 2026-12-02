@@ -15,6 +15,10 @@
 	<span class="message" role="status" aria-live="polite">{app.message}</span>
 	{#if typed}<span class="typed">{typed}</span>{/if}
 	{#if modes}<span class="modes">{modes}</span>{/if}
+	{#if app.grid}<span class="modes">grid</span>{/if}
+	{#if app.search.query && app.panel.kind !== 'search'}
+		<span class="search" data-testid="search-count">/{app.search.query} {app.search.status}</span>
+	{/if}
 	{#if app.pageCount}
 		<span class="page" data-testid="page">{app.page + 1} / {app.pageCount}</span>
 		<span class="zoom" data-testid="zoom">{Math.round(app.zoom * 100)}%</span>
@@ -49,8 +53,14 @@
 		text-overflow: ellipsis;
 		color: var(--warn);
 	}
-	.typed {
+	.typed,
+	.search {
 		color: var(--accent);
+	}
+	.search {
+		max-width: 30%;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.modes,
 	.zoom {
