@@ -240,6 +240,7 @@ export class AppController {
 	private helperShown: PortalRecord | null = null;
 	private macros: MacroHost | null = null;
 	private macrosSource = '';
+	private macroSeq = 0;
 	private backupInput: HTMLInputElement | null = null;
 	/** A document that asked for a password which wasn't given (enter_password). */
 	private lockedHash = '';
@@ -436,7 +437,7 @@ export class AppController {
 	async loadConfig() {
 		// Macros load in their worker in the background; until then, macro_ bindings are
 		// accepted as they are (the editor checks them against macros.js when saving).
-		void this.loadMacros((await getConfig(MACROS_FILE)) ?? '');
+		void getConfig(MACROS_FILE).then((s) => this.loadMacros(s ?? ''));
 		const keysText = (await getConfig(KEYS_USER)) ?? '';
 		const prefsText = (await getConfig(PREFS_USER)) ?? '';
 		this.prefs = { ...DEFAULT_PREFS, ...parsePrefsConfig(prefsText).prefs };
@@ -1931,21 +1932,23 @@ export class AppController {
 	// ================================================================ macros
 
 	private async loadMacros(source: string) {
-		if (this.macros && source === this.macrosSource) return;
+		// The same text is already loaded, or loading (or failed the same way).
+		if (source === this.macrosSource) return;
+		const seq = ++this.macroSeq;
 		this.macros?.terminate();
 		this.macros = null;
 		this.macrosSource = source;
 		this.macroList = [];
 		if (!source.trim()) return;
 		const { MacroHost, MacroError } = await macroModule();
-		if (this.macrosSource !== source) return;
+		if (seq !== this.macroSeq) return;
 		const host = new MacroHost(source, (m, a) => this.macroCall(m, a));
 		this.macros = host;
 		try {
 			const list = await host.load();
-			if (this.macros === host) this.macroList = list;
+			if (seq === this.macroSeq) this.macroList = list;
 		} catch (e) {
-			if (this.macros !== host) return;
+			if (seq !== this.macroSeq) return;
 			this.macros = null;
 			this.flash(`macros.js${e instanceof MacroError && e.line ? `, line ${e.line}` : ''}: ${e instanceof Error ? e.message : String(e)}`, 10000);
 		}
@@ -1961,6 +1964,7 @@ export class AppController {
 		const host = new MacroHost(text, (m, a) => this.macroCall(m, a));
 		try {
 			const list = await host.load();
+			this.macroSeq++; // supersedes any load still under way
 			this.macros?.terminate();
 			this.macros = host;
 			this.macrosSource = text;

@@ -11,6 +11,7 @@
 import { makeZip } from 'client-zip';
 import {
 	db,
+	HISTORY_LIMIT,
 	itemUid,
 	type BookmarkRecord,
 	type ConfigRecord,
@@ -318,11 +319,20 @@ export async function mergeData(data: BackupData, stored: Set<string>, skipDocs:
 	}
 
 	const seen = new Set((await tx.objectStore('history').getAll()).map((h) => `${h.hash}|${h.t}`));
-	for (const imp of data.history ?? []) {
+	const grown = new Set<string>();
+	for (const imp of [...(data.history ?? [])].sort((a, b) => a.t - b.t)) {
 		if (skipDocs.has(imp.hash) || seen.has(`${imp.hash}|${imp.t}`)) continue;
 		const { id: _id, ...rest } = imp;
 		await tx.objectStore('history').add(rest);
+		grown.add(imp.hash);
 		sum.history++;
+	}
+	// Keep each document's newest entries by time (imported ones have new, higher ids).
+	for (const hash of grown) {
+		const all = await tx.objectStore('history').index('hash').getAll(hash);
+		if (all.length <= HISTORY_LIMIT) continue;
+		all.sort((a, b) => a.t - b.t);
+		for (const h of all.slice(0, all.length - HISTORY_LIMIT)) await tx.objectStore('history').delete(h.id!);
 	}
 
 	for (const imp of data.config ?? []) {
