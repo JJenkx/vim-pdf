@@ -31,6 +31,9 @@ describe('layout', () => {
 		expect(pageAt(l, 99999)).toBe(2);
 		expect(visibleRange(l, 500, 1700)).toEqual([0, 2]);
 	});
+	it('a position in the gap belongs to the next page', () => {
+		expect(positionFromScroll(l, 815, 200)).toEqual({ page: 1, y: -5, x: 0 });
+	});
 	it('positions survive zoom changes', () => {
 		const pos = positionFromScroll(l, 1000, 250);
 		expect(pos).toEqual({ page: 1, y: 180, x: 50 });

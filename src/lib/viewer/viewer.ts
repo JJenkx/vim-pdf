@@ -344,7 +344,7 @@ export class Viewer {
 	}
 
 	rotate(delta: number) {
-		const pos = this.position;
+		const page = this.currentPage;
 		this.rotation = (((this.rotation + delta) % 360) + 360) % 360;
 		this.sizes = rotateSizes(this.rawSizes, this.rotation);
 		this.margins.clear();
@@ -352,7 +352,7 @@ export class Viewer {
 		this.inflight.clear();
 		this.previews.clear();
 		this.relayout();
-		this.goto({ page: pos.page, x: 0, y: 0 });
+		this.gotoPage(page);
 		this.queuePreviews();
 	}
 

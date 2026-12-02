@@ -74,7 +74,10 @@ export function visibleRange(l: Layout, y0: number, y1: number): [number, number
 }
 
 export function positionFromScroll(l: Layout, scrollTop: number, scrollLeft: number): Position {
-	const page = pageAt(l, scrollTop);
+	let page = pageAt(l, scrollTop);
+	// In the gap below a page: the position belongs to the next page (small negative y),
+	// so "top of page N" is recorded as page N.
+	if (page + 1 < l.tops.length && scrollTop >= l.tops[page] + l.heights[page]) page++;
 	return {
 		page,
 		y: (scrollTop - l.tops[page]) / l.zoom,

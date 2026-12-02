@@ -168,12 +168,8 @@ export class AppController {
 		await this.loadConfig();
 		this.dark = this.prefs.default_dark_mode;
 		this.statusbar = this.prefs.should_show_status_bar;
-		try {
-			if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
-		} catch {
-			/* not supported */
-		}
 		this.docs = await listDocs();
+		if (this.docs.length) this.requestPersistence();
 		if (this.docs.length) localStorage.setItem('vim-pdf-used', '1');
 		this.consumeLaunchQueue();
 		// A file opened from the OS reaches the consumer in a later task.
@@ -184,6 +180,19 @@ export class AppController {
 	}
 
 	private launched = false;
+
+	/**
+	 * Ask the browser not to evict our storage under pressure. Never awaited: Firefox
+	 * answers with a permission prompt, and startup must not wait for the user.
+	 */
+	private requestPersistence() {
+		const st = navigator.storage;
+		if (!st?.persist) return;
+		void st
+			.persisted()
+			.then((p) => (p ? true : st.persist()))
+			.catch(() => false);
+	}
 
 	/** Files opened from the OS (default PDF handler / Open with) arrive here, never in the URL. */
 	private consumeLaunchQueue() {
@@ -741,6 +750,7 @@ export class AppController {
 			});
 		}
 		localStorage.setItem('vim-pdf-used', '1');
+		this.requestPersistence();
 		await this.openHash(r.hash);
 	}
 
