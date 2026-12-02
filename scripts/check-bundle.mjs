@@ -18,6 +18,12 @@ const ALLOWED = [
 	{ file: /^assets\/mupdf-[\w-]+\.js$/, why: 'mupdf loading its own .wasm', expect: { 'fetch(': 2, XMLHttpRequest: 2 } },
 	// The workers compile MuPDF's .wasm themselves (once, shared): loadMupdf in mupdf-adapter.ts.
 	{ file: /^assets\/(render|text)\.worker-[\w-]+\.js$/, why: 'compiling MuPDF’s own .wasm', expect: { 'fetch(': 1 } },
+	// The macro sandbox names the network APIs it removes from the macros' worker.
+	{
+		file: /^assets\/macros-[\w-]+\.js$/,
+		why: 'macro sandbox: the list of network APIs it removes',
+		expect: { XMLHttpRequest: 1, EventSource: 1, WebTransport: 1, RTCPeerConnection: 1 },
+	},
 ];
 
 function walk(dir) {

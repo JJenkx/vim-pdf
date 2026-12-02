@@ -12,6 +12,7 @@ declare const self: DedicatedWorkerGlobalScope;
 let engine: MupdfEngine | null = null;
 let openHash: string | null = null;
 let openPassword: string | undefined;
+let mu: Awaited<ReturnType<typeof loadMupdf>>['mu'] | null = null;
 const queue: ToRender[] = [];
 let markReady!: () => void;
 /** Settles when MuPDF is loaded (requests that arrive before wait for it). */
@@ -95,6 +96,22 @@ async function handle(m: ToRender) {
 			post({ t: 'links', id: m.id, links: engine!.links(m.page) });
 			return;
 		}
+		case 'embed': {
+			// A separate engine: the document is changed, and the one used for rendering
+			// must stay as it is.
+			const src = await readDocSource(m.hash, STREAM_THRESHOLD);
+			if (!src) throw new Error('the PDF is not stored here');
+			const e = new MupdfEngine(mu!);
+			try {
+				const r = e.open(src, m.password);
+				if (!r.ok) throw new Error(r.reason === 'password' ? 'wrong password' : (r.message ?? 'could not open the PDF'));
+				const bytes = e.embed(m.req);
+				post({ t: 'embedded', id: m.id, bytes }, [bytes.buffer]);
+			} finally {
+				e.close();
+			}
+			return;
+		}
 		case 'close': {
 			if (openHash === m.hash) {
 				engine?.close();
@@ -129,8 +146,9 @@ async function pump() {
 self.onmessage = (ev: MessageEvent<ToRender>) => {
 	const m = ev.data;
 	if (m.t === 'init') {
-		void loadMupdf(m.wasmUrl, m.module).then(({ mu, module }) => {
-			engine = new MupdfEngine(mu);
+		void loadMupdf(m.wasmUrl, m.module).then(({ mu: loaded, module }) => {
+			mu = loaded;
+			engine = new MupdfEngine(loaded);
 			if (m.share) {
 				try {
 					post({ t: 'module', module });

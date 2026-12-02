@@ -40,6 +40,17 @@ and reopens where you left off.
 | `Space o`, `Space b`, `Space Space` | Open a file, library, previous document |
 | `Space 1`…`Space 9` | Recently opened documents |
 | `Space ,`, `Space x` | Edit your key bindings, close the document |
+| `/` `Ctrl-f`, `n` `N`, `Space s` | Search the document, next or previous match, search the whole library |
+| Drag, `v`, `Ctrl-c` | Select text with the mouse or with keyboard hints, copy it |
+| `h a`…`h z`, `dh`, `gh` `gH` | Highlight the selection (26 types, each its own colour), delete, list (this document or all) |
+| `b`, `db`, `gb` `gB` | Bookmark, delete, list |
+| `Space g` | Grid of pages (also on zooming out far) |
+| `f`, click | Follow a link, by keyboard hints or the mouse |
+| `l`, `Ctrl-]`, `F`, middle click | Preview the reference, figure or equation under the cursor; jump to it; by hints |
+| `p` `p`, `gp` `Tab`, `P`, `dp` | Make a portal (here → there), go through it, edit it, delete it |
+| `Space h`, `Space w` | Helper pane showing the nearest portal's destination; pop it out into its own window |
+| `s` + letter | Search the web for the selection (`search_url_` + letter in preferences) |
+| `Space e`, `Space i` | Export a backup, import one |
 
 Key bindings come from Sioyek's `keys.config`, then the app's changes
 (`src/lib/keys/overrides.config`), then yours (**Space ,**). Sioyek configs mostly work as they
@@ -47,21 +58,43 @@ are; the editor points out unknown commands and duplicate keys before saving. Pr
 (dark-mode contrast, custom colours, scroll amounts, the leader key, the key popup delay) are
 edited the same way from the command palette (`prefs_user`).
 
+### Backups and other machines
+
+**Space e** saves a `.vimpdf` backup: your highlights, bookmarks, portals, marks, history and
+settings, and optionally the PDFs themselves. In Chromium you choose where it goes and it is
+written as it is made; Firefox and Safari save it as a download, split into files of up to 500 MB
+when the PDFs are included. **Space i** (or dropping the files on the window) imports one or
+several. Importing merges rather than replaces: for each item the most recent edit wins, and
+something you deleted after the backup was made stays deleted. A document imported without
+its PDF is listed as missing until you open the file once.
+
+`embed_annotations` downloads a copy of the open PDF with its highlights and bookmarks written
+in as standard PDF annotations, for other readers.
+
+### Macros
+
+`macros_user` opens `macros.js`, where `macro(name, description, fn)` adds a command
+`macro_<name>` that you can bind in your key config or run from the palette (`execute` lists
+them). A macro gets the document, page and selection and can move, run commands, copy and
+show messages. Macros run in a sandboxed worker with no network or storage and at most ten
+seconds per run.
+
 ### Safari
 
 Safari deletes a website's storage, this app's library included, after seven days without a
-visit. The app warns about this on first run and keeps a banner in Safari tabs. Adding it to
-the Dock makes deletion less likely but not impossible.
+visit. The app warns about this on first run and keeps a banner, with an export button, in
+Safari tabs. Adding it to the Dock makes deletion less likely but not impossible; export
+regularly (the app reminds you after three days without a backup in Safari, seven elsewhere).
+If the library comes up empty after being used, it offers to import a backup.
 
 ## Status
 
-This is the end of phase 2 of the development plan: a usable daily reader. Commands planned for
-later phases appear dimmed in the palette and the key popup, marked with their phase:
+Every phase of the development plan is built: the reader (phases 1 and 2); text, search,
+highlights, bookmarks and the page grid (3); portals, smart jump, reference previews and
+keyboard hints (4); and backups, macros, annotated copies and web search (5).
 
-- **3:** text selection and copying, search in the document and across the library,
-  highlights, bookmarks, and a grid of pages when zoomed out
-- **4:** portals, smart jump, reference previews and keyboard hints
-- **5:** export and import, macros, embedding annotations in a downloaded copy
+A few Sioyek commands have no browser equivalent (several windows, SyncTeX, the ruler, the
+embedded file browser); they are listed in the palette as not available.
 
 ## Development
 
@@ -101,7 +134,16 @@ with `UPDATE_GOLDEN=1`.
   zoom handling.
 - `src/lib/keys/`: key parsing, the config merge and the key engine (counts, sequences, marks).
 - `src/lib/storage/`: storage. The browser's private file system (OPFS) holds the PDFs and
-  preview images. IndexedDB holds everything else, keyed by each file's SHA-256.
+  preview images. IndexedDB holds everything else, keyed by each file's SHA-256, including
+  the library's word index (one record per document and word) and deletion records that
+  keep imports from bringing back what you deleted.
+- `src/lib/text/` and `src/lib/workers/text.worker.ts`: page text, extracted in a worker from
+  the reading position outward; search, reference detection for smart jump.
+- `src/lib/features/`: selection, highlights and bookmarks, hints, smart jump, portals and the
+  helper view.
+- `src/lib/backup/`: export (a zip written with client-zip) and import (its own zip reader,
+  Zip64 included) with the merge rules.
+- `src/lib/macros/`: the macro sandbox, loaded only when there are macros.
 - `src/lib/app.svelte.ts`: the app state and the commands. The UI is Svelte 5.
 
 CI (`.github/workflows/ci.yml`) runs all of the above on every push and pull request. Pushing a

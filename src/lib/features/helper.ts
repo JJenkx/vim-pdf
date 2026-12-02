@@ -32,7 +32,7 @@ export class RegionRenderer {
 		const m = this.main();
 		let pool = m.pool;
 		if (!pool || m.hash !== doc.hash) {
-			this.own ??= new RenderPool(1);
+			this.own ??= new RenderPool(1, m.pool?.wasmModule);
 			pool = this.own;
 			if (this.opened !== doc.hash) {
 				const r = await pool.open(doc.hash, { password: doc.password, wantInfo: false });

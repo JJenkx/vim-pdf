@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { AppController } from '../lib/app.svelte';
 	import type { ConfigIssue } from '../lib/keys/config';
+	import { chooseSaveTarget } from '../lib/save-file';
 
 	let { app, name, text, readonly, issues }: { app: AppController; name: string; text: string; readonly: boolean; issues: ConfigIssue[] } =
 		$props();
@@ -14,6 +15,24 @@
 		saving = true;
 		await app.saveConfig(name, value);
 		saving = false;
+	}
+
+	/** Load a file into the editor (saved only with Save). */
+	function importFile() {
+		const input = document.createElement('input');
+		input.type = 'file';
+		input.accept = name.endsWith('.js') ? '.js,text/javascript' : '.config,.txt,text/plain';
+		input.onchange = async () => {
+			const f = input.files?.[0];
+			if (f) value = await f.text();
+		};
+		input.click();
+	}
+
+	async function exportFile() {
+		const js = name.endsWith('.js');
+		const target = await chooseSaveTarget(name, js ? 'JavaScript' : 'Config file', js ? 'text/javascript' : 'text/plain', js ? '.js' : '.config');
+		await target?.write(new Blob([value], { type: 'text/plain' }));
 	}
 
 	function onKeydown(e: KeyboardEvent) {
@@ -35,12 +54,14 @@
 		{#if issues.length}
 			<ul class="issues" aria-live="polite">
 				{#each issues as is (is.line + is.message)}
-					<li>Line {is.line}: {is.message}</li>
+					<li>{is.line ? `Line ${is.line}: ` : ''}{is.message}</li>
 				{/each}
 			</ul>
 		{/if}
 		{#if !readonly}
 			<footer>
+				<button type="button" class="left" onclick={importFile}>Import…</button>
+				<button type="button" onclick={exportFile}>Export…</button>
 				<button type="button" onclick={() => app.closePanel()}>Cancel</button>
 				<button type="button" class="primary" onclick={save} disabled={saving}>Save</button>
 			</footer>
@@ -78,6 +99,9 @@
 	footer {
 		justify-content: flex-end;
 		border-top: 1px solid var(--border);
+	}
+	footer .left {
+		margin-right: auto;
 	}
 	.name {
 		font-family: var(--mono);

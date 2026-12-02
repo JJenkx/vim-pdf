@@ -46,7 +46,7 @@ export default ts.config(
 				'error',
 				{ selector: "SvelteAttribute[key.name='style']", message: 'Use classes, or style: directives for run-time values (CSP).' },
 			],
-			'@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+			'@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', ignoreRestSiblings: true }],
 		},
 	},
 	{

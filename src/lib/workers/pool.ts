@@ -1,4 +1,4 @@
-import type { DocInfo, RenderRequest } from '../engine/types';
+import type { DocInfo, EmbedRequest, RenderRequest } from '../engine/types';
 import type { FromRender, ToRender } from './protocol';
 import type { Box } from '../viewer/margins';
 import { spawnWorker } from './spawn';
@@ -77,8 +77,9 @@ export class RenderPool {
 	readonly wasmModule: Promise<WebAssembly.Module | null>;
 	private gotModule!: (m: WebAssembly.Module | null) => void;
 
-	constructor(size = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, 4))) {
-		this.wasmModule = new Promise((r) => (this.gotModule = r));
+	/** `shared`: MuPDF compiled by another pool, to instantiate instead of compiling again. */
+	constructor(size = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, 4)), private shared?: Promise<WebAssembly.Module | null>) {
+		this.wasmModule = shared ?? new Promise((r) => (this.gotModule = r));
 		for (let i = 0; i < size; i++) this.slots.push(this.makeSlot(i));
 	}
 
@@ -104,7 +105,7 @@ export class RenderPool {
 		};
 		w.onerror = (e) => console.error('render worker error', e.message);
 		const url = new URL(wasmUrl, document.baseURI).href;
-		if (i === 0) w.postMessage({ t: 'init', wasmUrl: url, share: true } satisfies ToRender);
+		if (i === 0 && !this.shared) w.postMessage({ t: 'init', wasmUrl: url, share: true } satisfies ToRender);
 		else void this.wasmModule.then((module) => sendInit(w, url, module));
 		return slot;
 	}
@@ -137,6 +138,13 @@ export class RenderPool {
 		const first = results[0];
 		if (first.t !== 'opened') throw new Error('unexpected reply');
 		return first as Extract<FromRender, { t: 'opened' }> & { info?: DocInfo };
+	}
+
+	/** A copy of a stored document with annotations embedded (on the first worker). */
+	async embed(hash: string, password: string | undefined, req: EmbedRequest): Promise<Uint8Array> {
+		const r = await this.call(this.slots[0], { t: 'embed', id: nextId++, hash, password, req });
+		if (r.t === 'embedded') return r.bytes;
+		throw new Error(r.t === 'error' ? r.message : 'unexpected reply');
 	}
 
 	close(hash: string) {

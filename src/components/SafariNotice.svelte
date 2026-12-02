@@ -1,11 +1,10 @@
 <script lang="ts">
-	// Safari deletes a site's storage after seven days without a visit (OPFS included).
-	// There is no feature to detect that policy, so Safari is detected from the user
-	// agent for this purpose only.
-	const ua = navigator.userAgent;
-	const isSafari = /Safari\//.test(ua) && !/(Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS)\//.test(ua);
-	const standalone =
-		matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
+	import { isSafari as detectSafari, isStandalone } from '../lib/platform';
+
+	let { onExport }: { onExport: () => void } = $props();
+
+	const isSafari = detectSafari();
+	const standalone = isStandalone();
 	const ACK = 'vim-pdf-safari-ack';
 
 	let acknowledged = $state(localStorage.getItem(ACK) === '1');
@@ -27,7 +26,7 @@
 				</p>
 				<ul>
 					<li>Use <b>File → Add to Dock</b> (macOS Sonoma or later) and open Vim PDF from the Dock.</li>
-					<li>Export your library regularly (export arrives in phase 5).</li>
+					<li>Export your library regularly: <b>Space e</b> saves a backup file, <b>Space i</b> brings it back.</li>
 				</ul>
 				<button type="button" onclick={acknowledge} {@attach (el) => el.focus()}>I understand</button>
 			</div>
@@ -35,6 +34,7 @@
 	{:else if !standalone}
 		<div class="banner" role="status">
 			Safari tab: data is deleted after 7 days without a visit. Use File → Add to Dock, and export regularly.
+			<button type="button" onclick={onExport}>Export now</button>
 		</div>
 	{/if}
 {/if}
@@ -79,5 +79,9 @@
 		color: var(--warn);
 		font-size: 13px;
 		z-index: 12;
+	}
+	.banner button {
+		margin-left: 0.75rem;
+		font-size: 12px;
 	}
 </style>

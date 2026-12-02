@@ -22,6 +22,12 @@ Vim PDF is licensed under the GNU Affero General Public License v3.0 or later
   `src/lib/keys/overrides.config`. Command names follow Sioyek's command reference.
   This project is not affiliated with or endorsed by Sioyek.
 
+## client-zip
+
+- Copyright 2020 David Junger
+- License: MIT — https://github.com/Touffy/client-zip
+- Use: writing backup files (.vimpdf zips) as a stream.
+
 ## hash-wasm
 
 - Copyright (c) 2020 Dani Biró

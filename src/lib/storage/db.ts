@@ -24,6 +24,28 @@ export interface DocRecord {
 	textDone?: boolean;
 	/** Pages with no text layer (scanned); flagged in the library when most pages are. */
 	textless?: number;
+	/** Imported from a backup without its PDF: open the file once to attach it. */
+	missing?: boolean;
+}
+
+/**
+ * Highlights, bookmarks and portals carry a stable id across machines (`uid`) and the
+ * time of their last change (`updated`), so an import can merge them: the newer edit
+ * of the same item wins, and a deletion (a tombstone in `deleted`) keeps an older copy
+ * from coming back.
+ */
+interface Mergeable {
+	uid?: string;
+	updated?: number;
+}
+
+export type ItemKind = 'highlight' | 'bookmark' | 'portal' | 'doc';
+
+/** A deletion, remembered so that importing an older backup doesn't bring it back. */
+export interface DeletedRecord {
+	uid: string;
+	kind: ItemKind;
+	at: number;
 }
 
 /** A range of characters on one page, in the page's raw text (end exclusive). */
@@ -33,7 +55,7 @@ export interface TextSpan {
 	end: number;
 }
 
-export interface BookmarkRecord {
+export interface BookmarkRecord extends Mergeable {
 	id?: number;
 	hash: string;
 	position: Position;
@@ -41,7 +63,7 @@ export interface BookmarkRecord {
 	created: number;
 }
 
-export interface HighlightRecord {
+export interface HighlightRecord extends Mergeable {
 	id?: number;
 	hash: string;
 	/** Highlight type, a-z; each has a colour (prefs). */
@@ -53,7 +75,7 @@ export interface HighlightRecord {
 	created: number;
 }
 
-export interface PortalRecord {
+export interface PortalRecord extends Mergeable {
 	id?: number;
 	/** Source document and position. */
 	src: string;
@@ -110,6 +132,7 @@ interface Schema extends DBSchema {
 	text: { key: [string, number]; value: TextRecord };
 	index: { key: [string, string]; value: IndexRecord; indexes: { term: string } };
 	config: { key: string; value: ConfigRecord };
+	deleted: { key: string; value: DeletedRecord };
 }
 
 export const HISTORY_LIMIT = 1000;
@@ -117,11 +140,13 @@ export const HISTORY_LIMIT = 1000;
 let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 
 export function db(): Promise<IDBPDatabase<Schema>> {
-	dbp ??= openDB<Schema>('vim-pdf', 2, {
+	dbp ??= openDB<Schema>('vim-pdf', 3, {
 		upgrade(d, oldVersion, _newVersion, tx) {
 			if (oldVersion < 1) createV1(d);
 			// v2: look up the library index by term.
 			if (oldVersion < 2) tx.objectStore('index').createIndex('term', 'term');
+			// v3: deletions, for merging imports.
+			if (oldVersion < 3) d.createObjectStore('deleted', { keyPath: 'uid' });
 		},
 	});
 	return dbp;
@@ -168,8 +193,9 @@ export async function listDocs(): Promise<DocRecord[]> {
 
 export async function deleteDocData(hash: string) {
 	const d = await db();
-	const tx = d.transaction(['documents', 'marks', 'history', 'text', 'index', 'bookmarks', 'highlights', 'portals'], 'readwrite');
+	const tx = d.transaction(['documents', 'marks', 'history', 'text', 'index', 'bookmarks', 'highlights', 'portals', 'deleted'], 'readwrite');
 	await tx.objectStore('documents').delete(hash);
+	await tx.objectStore('deleted').put({ uid: itemUid('doc', { hash, created: 0 }), kind: 'doc', at: Date.now() });
 	for await (const c of tx.objectStore('marks').iterate()) {
 		if (c.value.hash === hash || c.value.doc === hash) await c.delete();
 	}
@@ -211,8 +237,31 @@ export async function lookupTerm(term: string, prefix: boolean): Promise<IndexRe
 
 // ---------------------------------------------------------------- bookmarks, highlights, portals
 
+/** The id that identifies an item on every machine (older items: derived from their creation). */
+export function itemUid(kind: ItemKind, rec: { uid?: string; hash?: string; src?: string; created: number }): string {
+	if (kind === 'doc') return `doc:${rec.hash}`;
+	return rec.uid ?? `${kind}:${rec.hash ?? rec.src}:${rec.created}`;
+}
+
+function stamp<T extends Mergeable & { created: number }>(rec: T): T {
+	rec.uid ??= crypto.randomUUID();
+	rec.updated ??= rec.created;
+	return rec;
+}
+
+/** Delete an item and remember the deletion, in one transaction. */
+async function deleteItem(store: 'bookmarks' | 'highlights' | 'portals', kind: ItemKind, id: number) {
+	const tx = (await db()).transaction([store, 'deleted'], 'readwrite');
+	const rec = await tx.objectStore(store).get(id);
+	if (rec) {
+		await tx.objectStore(store).delete(id);
+		await tx.objectStore('deleted').put({ uid: itemUid(kind, rec), kind, at: Date.now() });
+	}
+	await tx.done;
+}
+
 export async function addBookmark(rec: BookmarkRecord): Promise<number> {
-	return (await db()).add('bookmarks', rec);
+	return (await db()).add('bookmarks', stamp(rec));
 }
 
 export async function listBookmarks(hash?: string): Promise<BookmarkRecord[]> {
@@ -221,11 +270,11 @@ export async function listBookmarks(hash?: string): Promise<BookmarkRecord[]> {
 }
 
 export async function deleteBookmark(id: number) {
-	await (await db()).delete('bookmarks', id);
+	await deleteItem('bookmarks', 'bookmark', id);
 }
 
 export async function addHighlight(rec: HighlightRecord): Promise<number> {
-	return (await db()).add('highlights', rec);
+	return (await db()).add('highlights', stamp(rec));
 }
 
 export async function listHighlights(hash?: string): Promise<HighlightRecord[]> {
@@ -233,19 +282,25 @@ export async function listHighlights(hash?: string): Promise<HighlightRecord[]> 
 	return hash ? d.getAllFromIndex('highlights', 'hash', hash) : d.getAll('highlights');
 }
 
+/** Save a changed highlight (the change time is recorded for merging). */
 export async function putHighlight(rec: HighlightRecord) {
+	rec.uid ??= itemUid('highlight', rec);
+	rec.updated = Date.now();
 	await (await db()).put('highlights', rec);
 }
 
 export async function deleteHighlight(id: number) {
-	await (await db()).delete('highlights', id);
+	await deleteItem('highlights', 'highlight', id);
 }
 
 export async function addPortal(rec: PortalRecord): Promise<number> {
-	return (await db()).add('portals', rec);
+	return (await db()).add('portals', stamp(rec));
 }
 
+/** Save a changed portal (the change time is recorded for merging). */
 export async function putPortal(rec: PortalRecord) {
+	rec.uid ??= itemUid('portal', rec);
+	rec.updated = Date.now();
 	await (await db()).put('portals', rec);
 }
 
@@ -255,7 +310,12 @@ export async function listPortals(hash?: string): Promise<PortalRecord[]> {
 }
 
 export async function deletePortal(id: number) {
-	await (await db()).delete('portals', id);
+	await deleteItem('portals', 'portal', id);
+}
+
+/** Forget a document's deletion (it was opened again). */
+export async function undeleteDoc(hash: string) {
+	await (await db()).delete('deleted', itemUid('doc', { hash, created: 0 }));
 }
 
 // ---------------------------------------------------------------- marks

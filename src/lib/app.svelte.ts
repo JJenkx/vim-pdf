@@ -6,14 +6,16 @@ import sioyekKeys from '../../third_party/sioyek/keys.config?raw';
 import overrideKeys from './keys/overrides.config?raw';
 import gridKeys from './keys/grid.config?raw';
 import { COMMANDS, laterLabel } from './commands/registry';
-import type { OutlineEntry } from './engine/types';
+import type { LinkInfo, OutlineEntry } from './engine/types';
 import { fuzzyFilter } from './fuzzy';
-import { titleLookup } from './util';
+import { fmtDate, titleLookup } from './util';
 import { normalize, tokenize } from './text/normalize';
 import {
 	DEFAULT_PREFS,
 	defaultPrefsText,
+	LETTERS,
 	mergeKeyLayers,
+	parseColor,
 	parseKeysConfig,
 	parsePrefsConfig,
 	type Binding,
@@ -36,13 +38,14 @@ import {
 	putConfig,
 	putDoc,
 	setMark,
+	undeleteDoc,
 	updateDoc,
 	type DocRecord,
 	type HighlightRecord,
 	type MarkRecord,
 	type PortalRecord,
 } from './storage/db';
-import { deleteDoc, storageEstimate } from './storage/opfs';
+import { deleteDoc, storageEstimate, storedSize } from './storage/opfs';
 import type { Position, Rect } from './viewer/layout';
 import { DEFAULT_VIEWER_PREFS, Viewer } from './viewer/viewer';
 import { RenderPool } from './workers/pool';
@@ -57,9 +60,30 @@ import { SmartJump, linkAt, type Target } from './features/smart.svelte';
 import { HelperView, RegionRenderer } from './features/helper';
 import { Portals } from './features/portals.svelte';
 import { noteUserAction, openUrl } from './open-url';
+import {
+	backupName,
+	collect,
+	deletedSince,
+	embedRequest,
+	describeSummary,
+	emptySummary,
+	entryBlob,
+	exportStream,
+	mergeData,
+	PART_BYTES,
+	planParts,
+	readBackup,
+	storedAmong,
+	type ImportSummary,
+} from './backup/backup';
+import { chooseSaveTarget, download, hasSavePicker, pickSaveFile } from './save-file';
+import { MACROS_FILE } from './macros/file';
+import type { MacroContext, MacroHost, MacroInfo } from './macros/macros';
+// The macro sandbox loads only when there are macros.
+const macroModule = () => import('./macros/macros');
+import { isSafari } from './platform';
 import { findRefs } from './text/refs';
 import { rangeRects } from './text/rects';
-import type { LinkInfo } from './engine/types';
 import type { FromHash, ToHash } from './workers/protocol';
 import { spawnWorker } from './workers/spawn';
 import hashWorkerUrl from './workers/hash.worker.ts?worker&url';
@@ -164,6 +188,10 @@ export class AppController {
 	overviewImage: ImageBitmap | null = $state.raw(null);
 	/** The overview sits in the bottom half (the reference is in the top half). */
 	overviewBottom = $state(false);
+	/** Macros defined in macros.js (commands macro_<name>). */
+	macroList: MacroInfo[] = $state.raw([]);
+	/** When the last backup was exported (ms), 0 if never. */
+	lastExport = $state(Number(localStorage.getItem(LAST_EXPORT)) || 0);
 
 	// ---- non-reactive internals
 	viewer: Viewer | null = null;
@@ -210,6 +238,11 @@ export class AppController {
 	private helperSeq = 0;
 	/** What the helper shows: kept when the main window moves to a document without portals. */
 	private helperShown: PortalRecord | null = null;
+	private macros: MacroHost | null = null;
+	private macrosSource = '';
+	private backupInput: HTMLInputElement | null = null;
+	/** A document that asked for a password which wasn't given (enter_password). */
+	private lockedHash = '';
 
 	constructor() {
 		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000, holdPrefixes: true });
@@ -358,7 +391,19 @@ export class AppController {
 		await new Promise((r) => setTimeout(r, 0));
 		if (!this.launched && this.docs[0]) await this.openHash(this.docs[0].hash);
 		if (!this.docs.length && localStorage.getItem('vim-pdf-used'))
-			this.flash('The library is empty but this app was used before: browser storage may have been cleared.', 10000);
+			this.flash('The library is empty but this app was used before: browser storage may have been cleared. If you have a backup, Space i imports it.', 12000);
+		else this.remindExport();
+	}
+
+	/** A gentle reminder when there is something to lose and no recent backup. */
+	private remindExport() {
+		if (!this.docs.length || sessionStorage.getItem('vim-pdf-reminded')) return;
+		const days = (Date.now() - (this.lastExport || Number(localStorage.getItem('vim-pdf-first-use')) || Date.now())) / 86_400_000;
+		if (!localStorage.getItem('vim-pdf-first-use')) localStorage.setItem('vim-pdf-first-use', String(Date.now()));
+		if (days < (isSafari() ? 3 : 7)) return;
+		sessionStorage.setItem('vim-pdf-reminded', '1');
+		const since = this.lastExport ? `No backup for ${Math.floor(days)} days` : 'No backup yet';
+		setTimeout(() => this.flash(`${since}: Space e exports one (annotations, marks and settings; PDFs optional).`, 8000), 1500);
 	}
 
 	private launched = false;
@@ -389,6 +434,9 @@ export class AppController {
 	}
 
 	async loadConfig() {
+		// Macros load in their worker in the background; until then, macro_ bindings are
+		// accepted as they are (the editor checks them against macros.js when saving).
+		void this.loadMacros((await getConfig(MACROS_FILE)) ?? '');
 		const keysText = (await getConfig(KEYS_USER)) ?? '';
 		const prefsText = (await getConfig(PREFS_USER)) ?? '';
 		this.prefs = { ...DEFAULT_PREFS, ...parsePrefsConfig(prefsText).prefs };
@@ -478,11 +526,12 @@ export class AppController {
 	run(name: string, count: number | null = null, symbol?: string) {
 		const v = this.viewer;
 		const n = count ?? 1;
+		if (name.startsWith('macro_')) return void this.runMacro(name);
 		const def = COMMANDS[name];
 		if (!def) return this.flash(`Unknown command: ${name}`);
 		const later = laterLabel(def);
 		if (later) return this.flash(`${name}: ${later}`);
-		const needsDoc = !['command', 'open_document', 'open_prev_doc', 'open_last_document', 'keys_user', 'prefs_user', 'keys', 'prefs', 'toggle_dark_mode', 'toggle_custom_color', 'toggle_statusbar', 'toggle_scrollbar', 'toggle_fullscreen', 'library_search', 'goto_highlight_g', 'goto_bookmark_g'].includes(name) && !name.startsWith('open_recent_');
+		const needsDoc = !['command', 'open_document', 'open_prev_doc', 'open_last_document', 'keys_user', 'prefs_user', 'keys', 'prefs', 'toggle_dark_mode', 'toggle_custom_color', 'toggle_statusbar', 'toggle_scrollbar', 'toggle_fullscreen', 'library_search', 'goto_highlight_g', 'goto_bookmark_g', 'export', 'import', 'macros_user', 'execute', 'execute_predefined_command', 'enter_password'].includes(name) && !name.startsWith('open_recent_');
 		if (needsDoc && (!v || !this.hash)) return this.flash('No document open. Press Space o to open a file.');
 		const lineDy = 36 * this.prefs.vertical_move_amount * (v?.zoom ?? 1);
 		const lineDx = 36 * this.prefs.horizontal_move_amount * (v?.zoom ?? 1);
@@ -756,6 +805,38 @@ export class AppController {
 				v!.refreshMarks();
 				this.flash(`Fast read: ${this.fastread ? 'on' : 'off'}`);
 				break;
+			case 'export':
+				void this.exportCmd();
+				break;
+			case 'import':
+				this.importCmd();
+				break;
+			case 'embed_annotations':
+				void this.embedCmd();
+				break;
+			case 'macros_user':
+				void this.openConfig(MACROS_FILE, false);
+				break;
+			case 'execute':
+				this.executeCmd();
+				break;
+			case 'execute_predefined_command': {
+				if (!symbol) break;
+				const l = symbol.toLowerCase() as (typeof LETTERS)[number];
+				const m = (this.prefs[`execute_command_${l}`] ?? '').trim();
+				if (!m) this.flash(`execute_command_${l} is not set (prefs_user): name a macro there`);
+				else void this.runMacro(m.startsWith('macro_') ? m : `macro_${m}`);
+				break;
+			}
+			case 'open_selected_url':
+				this.openSelectedUrl();
+				break;
+			case 'external_search':
+				if (symbol) this.externalSearch(symbol.toLowerCase());
+				break;
+			case 'enter_password':
+				this.enterPassword();
+				break;
 			case 'toggle_one_window':
 				this.setHelper(this.helper === 'off' ? 'pane' : 'off');
 				break;
@@ -1002,7 +1083,7 @@ export class AppController {
 		if (!this.text) return;
 		const docs = await listDocs();
 		this.docs = docs;
-		const next = docs.find((d) => !d.textDone && d.pageCount > 0 && d.hash !== this.hash && !this.indexSkip.includes(d.hash));
+		const next = docs.find((d) => !d.textDone && !d.missing && d.pageCount > 0 && d.hash !== this.hash && !this.indexSkip.includes(d.hash));
 		if (next) this.text.background(next.hash, next.pageCount, next.password);
 	}
 
@@ -1552,8 +1633,14 @@ export class AppController {
 
 	// ================================================================ panels
 
+	/** Counts closed panels: a panel opened by another one (palette → macro list) starts afresh. */
+	panelSeq = $state(0);
+
 	closePanel() {
-		if (this.panel.kind !== 'none') this.panel = { kind: 'none' };
+		if (this.panel.kind !== 'none') {
+			this.panel = { kind: 'none' };
+			this.panelSeq++;
+		}
 		this.viewer?.scroller.focus({ preventScroll: true });
 	}
 
@@ -1579,7 +1666,8 @@ export class AppController {
 				label: name,
 				detail: d.desc + (d.later ? ` (phase ${d.later})` : ''),
 				hint: this.keysFor(name),
-			}));
+			}))
+			.concat(this.macroList.map((m) => ({ id: m.command, label: m.command, detail: m.desc || 'Macro (macros.js)', hint: this.keysFor(m.command) })));
 		this.panel = {
 			kind: 'picker',
 			title: 'Commands',
@@ -1605,7 +1693,7 @@ export class AppController {
 		const items: PickItem[] = this.docs.map((d) => ({
 			id: d.hash,
 			label: d.title || d.fileName,
-			detail: `${d.fileName} · ${d.pageCount} pages · ${fmtBytes(d.size)}`,
+			detail: `${d.fileName} · ${d.missing ? 'PDF missing: open the file once' : `${d.pageCount} pages · ${fmtBytes(d.size)}`}`,
 			hint: d.hash === this.hash ? 'open' : fmtAgo(d.lastOpened),
 		}));
 		if (!items.length) return this.flash('The library is empty. Press Space o to open a file.');
@@ -1614,6 +1702,7 @@ export class AppController {
 			title: 'Library',
 			placeholder: 'Filter documents (most recent first)',
 			items,
+			note: this.lastExport ? `Last backup: ${fmtDate(this.lastExport)} (Space e exports)` : 'No backup yet: Space e exports one',
 			selected: this.docs.length > 1 && this.docs[0].hash === this.hash ? 1 : 0,
 			onPick: (it) => {
 				this.closePanel();
@@ -1644,13 +1733,18 @@ export class AppController {
 	}
 
 	async openConfig(name: string, readonly: boolean) {
-		const text = (await getConfig(name)) ?? (name === KEYS_USER ? KEYS_TEMPLATE : PREFS_TEMPLATE);
+		const text =
+			(await getConfig(name)) ??
+			(name === KEYS_USER ? KEYS_TEMPLATE : name === MACROS_FILE ? (await macroModule()).MACROS_TEMPLATE : PREFS_TEMPLATE);
 		this.panel = { kind: 'config', name, text, readonly, issues: [] };
 	}
 
 	/** Validate and save a config file. Returns the issues; saves only when there are none. */
 	async saveConfig(name: string, text: string): Promise<ConfigIssue[]> {
-		const issues = name === KEYS_USER ? parseKeysConfig(text).issues : parsePrefsConfig(text).issues;
+		let issues: ConfigIssue[];
+		if (name === MACROS_FILE) issues = await this.checkMacros(text);
+		else if (name === KEYS_USER) issues = parseKeysConfig(text, this.macroList.map((m) => m.command)).issues;
+		else issues = parsePrefsConfig(text).issues;
 		if (issues.length) {
 			this.panel = { kind: 'config', name, text, readonly: false, issues };
 			return issues;
@@ -1672,6 +1766,329 @@ export class AppController {
 		if (p.remote) return p.items;
 		const extra = p.extra?.(q) ?? [];
 		return [...extra, ...fuzzyFilter(p.items, q, (i) => `${i.label} ${i.detail ?? ''}`)];
+	}
+
+	// ================================================================ backups
+
+	private backupName(part?: [number, number]) {
+		return backupName(Date.now(), part);
+	}
+
+	/** Leader e: export, with or without the PDFs. */
+	private async exportCmd() {
+		const docs = await listDocs();
+		const stored = docs.filter((d) => !d.missing);
+		const bytes = stored.reduce((a, d) => a + d.size, 0);
+		const mb = (n: number) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} kB` : `${(n / 1e6).toFixed(n < 1e8 ? 1 : 0)} MB`);
+		const parts = hasSavePicker() ? 1 : planParts(stored).length;
+		this.panel = {
+			kind: 'picker',
+			title: 'Export a backup',
+			placeholder: 'Choose what to include',
+			note: this.lastExport ? `Last export: ${fmtDate(this.lastExport, true)}` : 'Never exported from this browser',
+			items: [
+				{ id: 'data', label: 'Annotations, marks and settings', detail: 'Small. The PDFs must be opened again on the other machine.', hint: '' },
+				{
+					id: 'pdfs',
+					label: `Everything, with the PDFs (${stored.length} files, ${mb(bytes)})`,
+					detail: parts > 1 ? `Saved as ${parts} files of up to ${PART_BYTES / 1024 / 1024} MB each (this browser builds them in memory)` : 'One file',
+					hint: '',
+				},
+			],
+			onPick: (it) => {
+				this.closePanel();
+				void this.exportBackup(it.id === 'pdfs' ? stored : []);
+			},
+		};
+	}
+
+	/** Write the backup (call straight from the keypress or click: the save picker needs it). */
+	async exportBackup(pdfDocs: { hash: string; size: number }[]) {
+		try {
+			if (hasSavePicker()) {
+				// Chromium: one file, streamed to disk.
+				const h = await pickSaveFile(this.backupName(), 'Vim PDF backup', 'application/zip', '.vimpdf');
+				if (!h) return this.flash('Export cancelled');
+				this.flash('Exporting…', 600_000);
+				const data = await collect(__APP_VERSION__);
+				await exportStream(
+					data,
+					pdfDocs.map((d) => d.hash),
+				).pipeTo(await h.createWritable());
+				this.exported(`Exported to ${h.name}`);
+				return;
+			}
+			this.flash('Exporting…', 600_000);
+			const data = await collect(__APP_VERSION__);
+			const plan = pdfDocs.length ? planParts(pdfDocs) : [[]];
+			for (let i = 0; i < plan.length; i++) {
+				if (plan.length > 1) this.flash(`Exporting part ${i + 1} of ${plan.length}…`, 600_000);
+				const blob = await new Response(exportStream(data, plan[i])).blob();
+				download(blob, this.backupName([i + 1, plan.length]));
+			}
+			this.exported(plan.length > 1 ? `Exported ${plan.length} files to your downloads` : `Exported ${this.backupName()} to your downloads`);
+		} catch (e) {
+			this.flash(`Export failed: ${e instanceof Error ? e.message : String(e)}`, 10000);
+		}
+	}
+
+	private exported(msg: string) {
+		this.lastExport = Date.now();
+		localStorage.setItem(LAST_EXPORT, String(this.lastExport));
+		this.flash(msg, 6000);
+	}
+
+	/** Leader i: choose backup files (several parts at once is fine). */
+	private importCmd() {
+		const input = document.createElement('input');
+		input.type = 'file';
+		input.accept = '.vimpdf,application/zip';
+		input.multiple = true;
+		input.onchange = () => {
+			const files = [...(input.files ?? [])];
+			this.backupInput = null;
+			if (files.length) void this.importBackups(files);
+		};
+		// Kept referenced until the choice is made.
+		this.backupInput = input;
+		input.click();
+	}
+
+	async importBackups(files: File[]) {
+		const sum = emptySummary();
+		this.loading = true;
+		try {
+			for (const file of files) {
+				this.flash(`Importing ${file.name}…`, 600_000);
+				try {
+					await this.importOne(file, sum);
+				} catch (e) {
+					sum.problems.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+				}
+			}
+		} finally {
+			this.loading = false;
+		}
+		this.docs = await listDocs();
+		await this.loadConfig();
+		if (this.hash) {
+			this.marks = await listMarks(this.hash);
+			await this.notes.load(this.hash);
+			await this.portals.load(this.hash);
+			this.updateHelper();
+		}
+		if (this.docs.length) localStorage.setItem('vim-pdf-used', '1');
+		this.queueBackgroundIndex(2000);
+		this.flash(describeSummary(sum), sum.problems.length ? 15000 : 8000);
+		if (!this.hash && this.docs[0] && !this.docs[0].missing) await this.openHash(this.docs[0].hash);
+	}
+
+	private async importOne(file: File, sum: ImportSummary) {
+		const { data, pdfs } = await readBackup(file);
+		const skip = await deletedSince(data);
+		for (const [hash, entry] of pdfs) {
+			if (skip.has(hash) || (await storedSize(hash)) === entry.size) continue;
+			const r = await this.hashFile(new File([await entryBlob(file, entry)], `${hash}.pdf`, { type: 'application/pdf' }));
+			if (r.t === 'error') {
+				sum.problems.push(`a PDF could not be stored (${r.message})`);
+				continue;
+			}
+			if (r.hash !== hash) {
+				// Damaged in the backup: don't keep it under another name.
+				if (!(await getDoc(r.hash))) await deleteDoc(r.hash);
+				sum.problems.push('a PDF in the backup is damaged');
+				continue;
+			}
+			sum.pdfs++;
+		}
+		await mergeData(data, await storedAmong(data), skip, sum);
+	}
+
+	// ================================================================ embedding
+
+	/** A copy of the open PDF with its highlights and bookmarks as standard annotations. */
+	private async embedCmd() {
+		const hash = this.hash;
+		const pool = this.pool;
+		if (!hash || !pool) return;
+		const name = `${this.title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'document'} (annotated).pdf`;
+		// Ask where first, while the keypress still counts (the save picker needs it).
+		const target = await chooseSaveTarget(name, 'PDF', 'application/pdf', '.pdf');
+		if (!target) return this.flash('Cancelled');
+		const [hls, bms, rec] = await Promise.all([listHighlights(hash), listBookmarks(hash), getDoc(hash)]);
+		if (!hls.length && !bms.length) return this.flash('This document has no highlights or bookmarks to embed');
+		const req = embedRequest(hls, bms, (t) => parseColor(this.prefs[`highlight_color_${t as (typeof LETTERS)[number]}`] ?? '1 1 0'));
+		this.flash('Embedding annotations…', 120_000);
+		try {
+			const bytes = await pool.embed(hash, rec?.password, req);
+			await target.write(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
+			this.flash(`Saved ${target.name} (${hls.length} highlights, ${bms.length} bookmarks)`, 6000);
+		} catch (e) {
+			this.flash(`Could not embed the annotations: ${e instanceof Error ? e.message : String(e)}`, 10000);
+		}
+	}
+
+	// ================================================================ macros
+
+	private async loadMacros(source: string) {
+		if (this.macros && source === this.macrosSource) return;
+		this.macros?.terminate();
+		this.macros = null;
+		this.macrosSource = source;
+		this.macroList = [];
+		if (!source.trim()) return;
+		const { MacroHost, MacroError } = await macroModule();
+		if (this.macrosSource !== source) return;
+		const host = new MacroHost(source, (m, a) => this.macroCall(m, a));
+		this.macros = host;
+		try {
+			const list = await host.load();
+			if (this.macros === host) this.macroList = list;
+		} catch (e) {
+			if (this.macros !== host) return;
+			this.macros = null;
+			this.flash(`macros.js${e instanceof MacroError && e.line ? `, line ${e.line}` : ''}: ${e instanceof Error ? e.message : String(e)}`, 10000);
+		}
+	}
+
+	/** Load macros.js as edited; it becomes the live set if it loads. */
+	private async checkMacros(text: string): Promise<ConfigIssue[]> {
+		if (!text.trim()) {
+			await this.loadMacros('');
+			return [];
+		}
+		const { MacroHost, MacroError } = await macroModule();
+		const host = new MacroHost(text, (m, a) => this.macroCall(m, a));
+		try {
+			const list = await host.load();
+			this.macros?.terminate();
+			this.macros = host;
+			this.macrosSource = text;
+			this.macroList = list;
+			return [];
+		} catch (e) {
+			host.terminate();
+			// Line 0: not known.
+			return [{ line: e instanceof MacroError && e.line ? e.line : 0, message: e instanceof Error ? e.message : String(e) }];
+		}
+	}
+
+	async runMacro(command: string) {
+		const host = this.macros;
+		if (!host || !this.macroList.some((m) => m.command === command))
+			return this.flash(`No macro ${command.slice('macro_'.length)} in macros.js (macros_user edits it)`);
+		const v = this.viewer;
+		const rec = this.hash ? this.docs.find((d) => d.hash === this.hash) : undefined;
+		const ctx: MacroContext = {
+			doc: this.hash ? { title: this.title, fileName: rec?.fileName ?? '', hash: this.hash, pageCount: this.pageCount } : null,
+			page: v && this.hash ? v.position.page : 0,
+			selection: this.selection.text ?? '',
+			zoom: v?.zoom ?? 1,
+			marks: this.marks.map((m) => ({ letter: m.letter, page: m.position.page })),
+		};
+		try {
+			await host.run(command, ctx);
+		} catch (e) {
+			this.flash(`${command}: ${e instanceof Error ? e.message : String(e)}`, 8000);
+		}
+	}
+
+	/** A macro's call into the app. Arguments come from user code: check them. */
+	private async macroCall(method: string, args: unknown[]): Promise<unknown> {
+		const v = this.viewer;
+		switch (method) {
+			case 'goto': {
+				const p = Number(args[0]);
+				if (!v || !this.hash) throw new Error('no document open');
+				if (!Number.isInteger(p) || p < 0 || p >= this.pageCount) throw new Error(`page must be 0 to ${this.pageCount - 1}`);
+				this.jump(() => v.gotoPage(p));
+				return;
+			}
+			case 'run': {
+				const name = String(args[0]);
+				if (name.startsWith('macro_') || !(name in COMMANDS)) throw new Error(`unknown command ${name}`);
+				const n = args[1] == null ? null : Number(args[1]);
+				this.run(name, n !== null && Number.isInteger(n) && n > 0 ? n : null);
+				return;
+			}
+			case 'copy':
+				await navigator.clipboard.writeText(String(args[0] ?? ''));
+				return;
+			case 'flash':
+				this.flash(String(args[0] ?? '').slice(0, 300), 5000);
+				return;
+			case 'openUrl': {
+				const r = openUrl(String(args[0] ?? ''));
+				if (r === 'not-allowed') throw new Error('only http, https and mailto links can be opened');
+				if (r === 'no-action') throw new Error('links open only right after a key or click');
+				return;
+			}
+			case 'pageText': {
+				const p = Number(args[0]);
+				if (!this.text || !this.hash) throw new Error('no document open');
+				if (!Number.isInteger(p) || p < 0 || p >= this.pageCount) throw new Error(`page must be 0 to ${this.pageCount - 1}`);
+				return (await this.text.page(p)).text;
+			}
+		}
+		throw new Error(`unknown function ${method}`);
+	}
+
+	/** "execute": pick a macro. */
+	private executeCmd() {
+		if (!this.macroList.length) return this.flash('No macros yet: macros_user opens macros.js, with an example');
+		this.panel = {
+			kind: 'picker',
+			title: 'Run a macro',
+			placeholder: 'Macro',
+			items: this.macroList.map((m) => ({ id: m.command, label: m.command.slice('macro_'.length), detail: m.desc, hint: this.keysFor(m.command) })),
+			onPick: (it) => {
+				this.closePanel();
+				void this.runMacro(it.id);
+			},
+		};
+	}
+
+	// ================================================================ links out
+
+	private openSelectedUrl() {
+		let t = (this.selection.text ?? '').trim().replace(/\s+/g, '');
+		if (!t) return this.flash('Select a URL first');
+		// A bare address ("example.org/page", "doi.org/…") gets https://.
+		if (!/^[a-z][a-z0-9+.-]*:/i.test(t)) t = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(t) ? `mailto:${t}` : `https://${t}`;
+		this.reportOpen(openUrl(t), t);
+	}
+
+	private externalSearch(letter: string) {
+		const tpl = (this.prefs[`search_url_${letter as (typeof LETTERS)[number]}`] ?? '').trim();
+		if (!tpl) return this.flash(`search_url_${letter} is not set (prefs_user)`);
+		const q = (this.selection.text ?? '').trim().replace(/\s+/g, ' ');
+		if (!q) return this.flash('Select some text to search for');
+		const url = tpl.includes('%s') ? tpl.replaceAll('%s', encodeURIComponent(q)) : tpl + encodeURIComponent(q);
+		this.reportOpen(openUrl(url), url);
+	}
+
+	private reportOpen(r: ReturnType<typeof openUrl>, url: string) {
+		if (r === 'not-allowed') this.flash(`Not a web or mail link: ${url.slice(0, 80)}`);
+		else if (r === 'no-action') this.flash('Links open only from a key or click');
+		else this.flash(`Opened ${url.slice(0, 80)}`);
+	}
+
+	// ================================================================ password
+
+	private enterPassword() {
+		const hash = this.lockedHash || this.hash;
+		if (!hash) return this.flash('No document open');
+		if (hash === this.lockedHash) return this.askPassword(hash, false);
+		this.panel = {
+			kind: 'prompt',
+			title: 'Password for this document',
+			placeholder: 'Password (remembered, unencrypted)',
+			input: 'password',
+			onSubmit: (pw) => {
+				this.closePanel();
+				void this.openHash(hash, { password: pw });
+			},
+		};
 	}
 
 	// ================================================================ files
@@ -1709,6 +2126,7 @@ export class AppController {
 	}
 
 	async openFile(file: File) {
+		if (/\.vimpdf$/i.test(file.name)) return this.importBackups([file]);
 		if (file.type && file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
 			return this.flash(`Not a PDF: ${file.name}`);
 		}
@@ -1722,7 +2140,9 @@ export class AppController {
 		}
 		const now = Date.now();
 		const existing = await getDoc(r.hash);
+		if (existing?.missing) await updateDoc(r.hash, { missing: undefined });
 		if (!existing) {
+			await undeleteDoc(r.hash);
 			await putDoc({
 				hash: r.hash,
 				title: file.name.replace(/\.pdf$/i, ''),
@@ -1754,9 +2174,16 @@ export class AppController {
 		if (!res.ok) {
 			this.loading = false;
 			if (res.reason === 'password') return this.askPassword(hash, !!password);
-			if (res.reason === 'missing') return this.flash('The stored copy is missing; open the file again.');
+			if (res.reason === 'missing')
+				return this.flash(
+					rec.missing
+						? 'This PDF came from a backup without its file: open the file once (Space o) and it joins its annotations.'
+						: 'The stored copy is missing; open the file again.',
+					8000,
+				);
 			return this.flash(`Could not open: ${res.message ?? 'damaged file'}`);
 		}
+		if (this.lockedHash === hash) this.lockedHash = '';
 		let info = rec;
 		if (res.info) {
 			info = {
@@ -1807,6 +2234,7 @@ export class AppController {
 	}
 
 	private askPassword(hash: string, wrong: boolean) {
+		this.lockedHash = hash;
 		this.panel = {
 			kind: 'prompt',
 			title: wrong ? 'Wrong password. Try again' : 'This PDF needs a password',
@@ -1895,6 +2323,8 @@ export class AppController {
 		this.msgTimer = window.setTimeout(() => (this.message = ''), ms);
 	}
 }
+
+const LAST_EXPORT = 'vim-pdf-last-export';
 
 const KEYS_TEMPLATE = `# keys_user.config — your key bindings, in Sioyek's syntax.
 # Each line: <command> <keys>. Later lines override defaults on the same keys.

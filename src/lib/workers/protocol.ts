@@ -1,4 +1,4 @@
-import type { DocInfo, LinkInfo, RenderRequest } from '../engine/types';
+import type { DocInfo, EmbedRequest, LinkInfo, RenderRequest } from '../engine/types';
 import type { Box } from '../viewer/margins';
 
 /**
@@ -20,6 +20,8 @@ export type ToRender =
 	  }
 	| { t: 'links'; id: number; hash: string; page: number }
 	| { t: 'close'; hash: string }
+	/** A copy with annotations embedded, made with an engine of its own. */
+	| { t: 'embed'; id: number; hash: string; password?: string; req: EmbedRequest }
 
 export type FromRender =
 	| { t: 'ready' }
@@ -29,6 +31,7 @@ export type FromRender =
 	/** `box`: the content box in pixels, measured for previews (null: blank page). */
 	| { t: 'rendered'; id: number; bitmap: ImageBitmap; ms: number; box?: Box | null }
 	| { t: 'links'; id: number; links: LinkInfo[] }
+	| { t: 'embedded'; id: number; bytes: Uint8Array }
 	| { t: 'error'; id: number; message: string }
 
 export type ToHash = { t: 'import'; id: number; file: File };

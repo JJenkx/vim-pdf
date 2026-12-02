@@ -9,6 +9,12 @@ export function noteUserAction() {
 	lastAction = performance.now();
 }
 
+// Every key and click counts, including those that panels (the command palette) handle
+// and stop: seen first, in the capture phase.
+if (typeof window !== 'undefined') {
+	for (const t of ['keydown', 'mousedown', 'pointerdown']) window.addEventListener(t, noteUserAction, { capture: true, passive: true });
+}
+
 export type OpenResult = 'opened' | 'not-allowed' | 'no-action';
 
 export function openUrl(url: string): OpenResult {

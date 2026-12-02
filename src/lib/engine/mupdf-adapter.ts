@@ -3,6 +3,7 @@
 import type * as MuPDF from 'mupdf';
 import type {
 	DocInfo,
+	EmbedRequest,
 	EngineCapabilities,
 	LinkInfo,
 	OpenResult,
@@ -298,6 +299,42 @@ export class MupdfEngine implements PdfEngine {
 			out.push(info);
 		}
 		return out;
+	}
+
+	embed(req: EmbedRequest): Uint8Array {
+		const pdf = this.doc?.asPDF();
+		if (!pdf) throw new Error('not a PDF document');
+		const pdfPage = (i: number) => {
+			const p = this.page(i);
+			if (!(p instanceof this.mu.PDFPage)) throw new Error('not a PDF page');
+			return p;
+		};
+		// Annotation coordinates are page space; ours are relative to the page box.
+		for (const h of req.highlights) {
+			const page = pdfPage(h.page);
+			const [ox, oy] = page.getBounds();
+			const a = page.createAnnotation('Highlight');
+			a.setColor(h.color);
+			a.setQuadPoints(h.rects.map(([x0, y0, x1, y1]) => [x0 + ox, y0 + oy, x1 + ox, y0 + oy, x0 + ox, y1 + oy, x1 + ox, y1 + oy]));
+			if (h.text) a.setContents(h.text);
+			a.update();
+		}
+		// Bookmarks become notes in the left margin, at their position.
+		for (const b of req.bookmarks) {
+			const page = pdfPage(b.page);
+			const [ox, oy] = page.getBounds();
+			const a = page.createAnnotation('Text');
+			a.setRect([ox + 4, oy + b.y, ox + 24, oy + b.y + 20]);
+			a.setIcon('Note');
+			a.setContents(b.text);
+			a.update();
+		}
+		const buf = pdf.saveToBuffer('garbage=compact');
+		try {
+			return buf.asUint8Array().slice();
+		} finally {
+			buf.destroy();
+		}
 	}
 
 	text(pageIndex: number): PageText {

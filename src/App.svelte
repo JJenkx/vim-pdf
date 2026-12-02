@@ -42,8 +42,11 @@
 	function onDrop(e: DragEvent) {
 		e.preventDefault();
 		app.dropping = false;
-		const f = e.dataTransfer?.files[0];
-		if (f) void app.openFile(f);
+		const files = [...(e.dataTransfer?.files ?? [])];
+		// Several backup parts can be dropped at once; otherwise the first file opens.
+		const backups = files.filter((f) => /\.vimpdf$/i.test(f.name));
+		if (backups.length) void app.importBackups(backups);
+		else if (files[0]) void app.openFile(files[0]);
 	}
 
 	function onPaste(e: ClipboardEvent) {
@@ -118,24 +121,27 @@
 		<WhichKey {app} pending={app.pending} />
 	{/if}
 
-	{#if app.panel.kind === 'picker'}
-		<Picker {app} title={app.panel.title} placeholder={app.panel.placeholder} initial={app.panel.selected ?? 0} />
-	{:else if app.panel.kind === 'prompt'}
-		<Prompt
-			{app}
-			title={app.panel.title}
-			placeholder={app.panel.placeholder}
-			input={app.panel.input}
-			initial={app.panel.initial}
-			onSubmit={app.panel.onSubmit}
-		/>
-	{:else if app.panel.kind === 'confirm'}
-		<Confirm {app} text={app.panel.text} onYes={app.panel.onYes} />
-	{:else if app.panel.kind === 'search'}
-		<SearchBar {app} kind={app.panel.search} />
-	{:else if app.panel.kind === 'config'}
-		<ConfigEditor {app} name={app.panel.name} text={app.panel.text} readonly={app.panel.readonly} issues={app.panel.issues} />
-	{/if}
+	<!-- A panel opened from another (the palette opening a list) starts afresh. -->
+	{#key app.panelSeq}
+		{#if app.panel.kind === 'picker'}
+			<Picker {app} title={app.panel.title} placeholder={app.panel.placeholder} initial={app.panel.selected ?? 0} />
+		{:else if app.panel.kind === 'prompt'}
+			<Prompt
+				{app}
+				title={app.panel.title}
+				placeholder={app.panel.placeholder}
+				input={app.panel.input}
+				initial={app.panel.initial}
+				onSubmit={app.panel.onSubmit}
+			/>
+		{:else if app.panel.kind === 'confirm'}
+			<Confirm {app} text={app.panel.text} onYes={app.panel.onYes} />
+		{:else if app.panel.kind === 'search'}
+			<SearchBar {app} kind={app.panel.search} />
+		{:else if app.panel.kind === 'config'}
+			<ConfigEditor {app} name={app.panel.name} text={app.panel.text} readonly={app.panel.readonly} issues={app.panel.issues} />
+		{/if}
+	{/key}
 
 	{#if $needRefresh}
 		<div class="update" role="status">
@@ -145,7 +151,7 @@
 		</div>
 	{/if}
 
-	<SafariNotice />
+	<SafariNotice onExport={() => app.run('export')} />
 
 	<input class="file-input" type="file" accept="application/pdf,.pdf" onchange={onPicked} {@attach (el) => app.setFileInput(el)} />
 

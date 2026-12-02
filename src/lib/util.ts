@@ -2,6 +2,12 @@
 // Map or Set would look like reactive state to the linter).
 
 /** Distinct values, in first-seen order. */
+/** A date (and time) in the user's locale. */
+export function fmtDate(ms: number, time = false): string {
+	const d = new Date(ms);
+	return time ? d.toLocaleString() : d.toLocaleDateString();
+}
+
 export function unique<T>(xs: Iterable<T>): T[] {
 	return [...new Set(xs)];
 }

@@ -78,6 +78,40 @@ describe.skipIf(!existsSync(fx('paper.pdf')))('engine conformance', () => {
 		expect(actual).toEqual(JSON.parse(readFileSync(goldenPath, 'utf8')));
 	});
 
+	it('embeds highlights and bookmark notes in a copy, where the text is', async () => {
+		const wasmPath = fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url));
+		const { mu } = await loadMupdf(wasmPath, await WebAssembly.compile(readFileSync(wasmPath)));
+		const e = new MupdfEngine(mu);
+		const buf = readFileSync(fx('paper.pdf'));
+		expect(e.open(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).toEqual({ ok: true });
+		// The rectangle of "zebra" on page 12, from the engine's own text boxes.
+		const t = e.text(11);
+		const i = t.text.indexOf('zebra');
+		const box = (k: number) => Array.from(t.boxes.slice(k * 4, k * 4 + 4));
+		const [x0, y0] = box(i);
+		const [, , x1, y1] = box(i + 4);
+		const bytes = e.embed({
+			highlights: [{ page: 11, rects: [[x0, y0, x1, y1]], color: [1, 0.89, 0.3], text: 'zebra' }],
+			bookmarks: [{ page: 2, y: 100, text: 'Read this' }],
+		});
+		e.close();
+
+		const copy = mu.Document.openDocument(bytes, 'application/pdf').asPDF()!;
+		const pdfPage = (i: number) => copy.loadPage(i) as InstanceType<typeof mu.PDFPage>;
+		const hl = pdfPage(11).getAnnotations();
+		expect(hl.map((a) => [a.getType(), a.getContents()])).toEqual([['Highlight', 'zebra']]);
+		// The highlight covers the word: its rectangle contains the word's centre.
+		const [ox, oy] = copy.loadPage(11).getBounds();
+		const [rx0, ry0, rx1, ry1] = hl[0].getBounds();
+		const cx = (x0 + x1) / 2 + ox;
+		const cy = (y0 + y1) / 2 + oy;
+		expect(cx > rx0 && cx < rx1 && cy > ry0 && cy < ry1).toBe(true);
+		const notes = pdfPage(2).getAnnotations();
+		expect(notes.map((a) => [a.getType(), a.getContents()])).toEqual([['Text', 'Read this']]);
+		// The rest of the document is intact.
+		expect(copy.countPages()).toBe(24);
+	});
+
 	it('refuses a wrong password and a damaged file', async () => {
 		const wasmPath = fileURLToPath(new URL('../../node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url));
 		const { mu } = await loadMupdf(wasmPath, await WebAssembly.compile(readFileSync(wasmPath)));

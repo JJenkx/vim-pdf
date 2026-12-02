@@ -12,6 +12,7 @@ export interface Binding {
 }
 
 export interface ConfigIssue {
+	/** 1-based; 0 when the line is not known. */
 	line: number;
 	message: string;
 }
@@ -25,7 +26,9 @@ export interface ParsedKeys {
 const seqId = (keys: KeyToken[]) => keys.join('\u0001');
 
 /** Parse a keys config. Unknown commands and duplicate bindings are reported by line. */
-export function parseKeysConfig(text: string, macros?: Set<string>): ParsedKeys {
+/** `macros`: the macro commands defined, to check macro_ bindings against (any well-formed name without it). */
+export function parseKeysConfig(text: string, macroNames?: Iterable<string>): ParsedKeys {
+	const macros = macroNames ? new Set(macroNames) : undefined;
 	const bindings: Binding[] = [];
 	const unbinds: { keys: KeyToken[]; line: number }[] = [];
 	const issues: ConfigIssue[] = [];
@@ -94,6 +97,8 @@ export function keysFor(bindings: Binding[], command: string): Binding[] {
 type Letter = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's' | 't' | 'u' | 'v' | 'w' | 'x' | 'y' | 'z';
 export const LETTERS = 'abcdefghijklmnopqrstuvwxyz'.split('') as Letter[];
 type HighlightColors = Record<`highlight_color_${Letter}`, string>;
+type SearchUrls = Record<`search_url_${Letter}`, string>;
+type ExecuteCommands = Record<`execute_command_${Letter}`, string>;
 
 // Highlight types a-g get distinct colours; the rest repeat them.
 const PALETTE = ['1.00 0.89 0.30', '0.56 0.93 0.56', '0.53 0.78 1.00', '1.00 0.60 0.80', '1.00 0.70 0.35', '0.78 0.62 1.00', '0.45 0.92 0.90'];
@@ -102,7 +107,21 @@ const HIGHLIGHT_DOCS = Object.fromEntries(
 	LETTERS.map((l) => [`highlight_color_${l}`, `Colour of highlight type ${l}: three numbers 0 to 1`]),
 ) as Record<keyof HighlightColors, string>;
 
-export interface Prefs extends HighlightColors {
+// Web searches for external_search + letter: the selected text replaces %s (or is
+// appended when there is no %s).
+const SEARCH_DEFAULTS = Object.fromEntries(LETTERS.map((l) => [`search_url_${l}`, ''])) as SearchUrls;
+SEARCH_DEFAULTS.search_url_s = 'https://scholar.google.com/scholar?q=%s';
+SEARCH_DEFAULTS.search_url_g = 'https://www.google.com/search?q=%s';
+SEARCH_DEFAULTS.search_url_w = 'https://en.wikipedia.org/w/index.php?search=%s';
+const SEARCH_DOCS = Object.fromEntries(
+	LETTERS.map((l) => [`search_url_${l}`, `Web search for external_search ${l}: an https URL, %s is the selected text`]),
+) as Record<keyof SearchUrls, string>;
+const EXECUTE_DEFAULTS = Object.fromEntries(LETTERS.map((l) => [`execute_command_${l}`, ''])) as ExecuteCommands;
+const EXECUTE_DOCS = Object.fromEntries(
+	LETTERS.map((l) => [`execute_command_${l}`, `Macro run by execute_predefined_command ${l} (a name from macros.js)`]),
+) as Record<keyof ExecuteCommands, string>;
+
+export interface Prefs extends HighlightColors, SearchUrls, ExecuteCommands {
 	leader: string;
 	which_key_enabled: boolean;
 	which_key_delay: number;
@@ -146,6 +165,8 @@ export const DEFAULT_PREFS: Prefs = {
 	select_highlight: false,
 	select_highlight_type: 'a',
 	...HIGHLIGHT_DEFAULTS,
+	...SEARCH_DEFAULTS,
+	...EXECUTE_DEFAULTS,
 };
 
 export const PREF_DOCS: Record<keyof Prefs, string> = {
@@ -169,6 +190,8 @@ export const PREF_DOCS: Record<keyof Prefs, string> = {
 	select_highlight: 'Highlight text as soon as it is selected with the mouse (1 or 0)',
 	select_highlight_type: 'Highlight type (a-z) used by select_highlight',
 	...HIGHLIGHT_DOCS,
+	...SEARCH_DOCS,
+	...EXECUTE_DOCS,
 };
 
 export function parsePrefsConfig(text: string): { prefs: Partial<Prefs>; issues: ConfigIssue[] } {
@@ -208,6 +231,14 @@ export function parsePrefsConfig(text: string): { prefs: Partial<Prefs>; issues:
 				issues.push({ line: i + 1, message: `${name} must be a letter a-z` });
 				continue;
 			}
+			if (key.startsWith('search_url_') && !/^https:\/\/\S+$/.test(value.trim())) {
+				issues.push({ line: i + 1, message: `${name} must be an https:// URL` });
+				continue;
+			}
+			if (key.startsWith('execute_command_') && !/^(macro_)?[a-z][a-z0-9_]*$/.test(value.trim())) {
+				issues.push({ line: i + 1, message: `${name} must be a macro name` });
+				continue;
+			}
 			if (key === 'leader') {
 				try {
 					if (parseKeys(value.trim()).length !== 1) throw new KeyParseError('leader must be one key');
@@ -227,7 +258,8 @@ export function defaultPrefsText(): string {
 		.map((k) => {
 			const v = DEFAULT_PREFS[k];
 			const val = typeof v === 'boolean' ? (v ? '1' : '0') : String(v);
-			return `# ${PREF_DOCS[k]}\n${k} ${val}`;
+			// Unset ones are shown commented out (a value is required).
+			return val ? `# ${PREF_DOCS[k]}\n${k} ${val}` : `# ${PREF_DOCS[k]}\n# ${k} (unset)`;
 		})
 		.join('\n\n');
 }

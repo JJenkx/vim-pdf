@@ -75,7 +75,7 @@ export const COMMANDS: Record<string, CommandDef> = {
 	open_prev_doc: C('Library: recent documents'),
 	open_last_document: C('Switch to the previous document'),
 	reload: C('Reload from storage'),
-	enter_password: C('Enter the document password', { later: 5 }),
+	enter_password: C('Enter the document password (reopens the document)'),
 	close_document: C('Close the document (it stays in the library)'),
 	delete_document: C('Delete the document and its data from the library'),
 	open_recent_1: C('Most recent document 1'),
@@ -144,13 +144,14 @@ export const COMMANDS: Record<string, CommandDef> = {
 	open_link: C('Open a link with hints'),
 	toggle_window_configuration: C('Pop the helper (portal destinations) out into its own window, or back in'),
 	toggle_one_window: C('Show or hide the helper pane (portal destinations)'),
-	export: C('Export a backup', { later: 5 }),
-	import: C('Import a backup', { later: 5 }),
-	embed_annotations: C('Download a copy with annotations embedded', { later: 5 }),
-	open_selected_url: C('Open the selected URL', { later: 5 }),
-	external_search: C('Search the web for the selection', { later: 5 }),
-	execute: C('Run a macro', { later: 5 }),
-	execute_predefined_command: C('Run a predefined command', { later: 5 }),
+	export: C('Export a backup of the library (with or without the PDFs)'),
+	import: C('Import a backup (merges with what is here)'),
+	embed_annotations: C('Download a copy of the PDF with highlights and bookmarks embedded'),
+	open_selected_url: C('Open the selected URL in a new tab'),
+	external_search: C('Search the web for the selection (search_url_ + letter in prefs)', { symbol: true }),
+	execute: C('Run a macro (macros.js)'),
+	execute_predefined_command: C('Run the macro set in execute_command_ + letter (prefs)', { symbol: true }),
+	macros_user: C('Edit macros (macros.js)'),
 
 	// Desktop-only Sioyek features with no browser equivalent
 	new_window: C('New window', { later: 'dropped' }),
@@ -168,8 +169,10 @@ export const COMMANDS: Record<string, CommandDef> = {
 	focus_text: C('Ruler', { later: 'dropped' }),
 };
 
+/** Without the list of macros (it loads in the background), any well-formed macro_ name is accepted. */
 export function isKnownCommand(name: string, macros?: Set<string>): boolean {
-	return name in COMMANDS || (macros?.has(name) ?? false);
+	if (name in COMMANDS) return true;
+	return macros ? macros.has(name) : /^macro_[a-z][a-z0-9_]*$/.test(name);
 }
 
 export function laterLabel(def: CommandDef): string | null {

@@ -69,6 +69,12 @@ export type OpenResult =
 /** Files larger than this are read on demand instead of loaded whole into each worker. */
 export const STREAM_THRESHOLD = 64 * 1024 * 1024;
 
+/** Annotations to write into a copy of the document (rectangles in page points, unrotated). */
+export interface EmbedRequest {
+	highlights: { page: number; rects: [number, number, number, number][]; color: [number, number, number]; text: string }[];
+	bookmarks: { page: number; y: number; text: string }[];
+}
+
 export interface PdfEngine {
 	readonly capabilities: EngineCapabilities;
 	/** Open from bytes, or from a Blob read on demand (large files; workers only). */
@@ -79,6 +85,8 @@ export interface PdfEngine {
 	links(page: number): LinkInfo[];
 	/** The page's text with character boxes (empty for a scanned page). */
 	text(page: number): PageText;
+	/** A copy of the document with annotations added (capabilities.embedAnnotations). */
+	embed(req: EmbedRequest): Uint8Array;
 	close(): void;
 }
 
