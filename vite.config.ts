@@ -76,6 +76,9 @@ export default defineConfig({
 				maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
 				navigateFallback: 'index.html',
 				cleanupOutdatedCaches: true,
+				// Take control on first install so the app works offline without a reload.
+				// Updates still wait (no skipWaiting) until the user chooses "Update now".
+				clientsClaim: true,
 			},
 			manifest: {
 				name: 'Vim PDF',
