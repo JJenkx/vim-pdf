@@ -29,6 +29,21 @@ export default defineConfig({
 			use: { browserName: 'chromium', launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined } },
 		},
 		{ name: 'firefox', use: { browserName: 'firefox' } },
-		...(process.env.WEBKIT ? [{ name: 'webkit', use: { browserName: 'webkit' as const } }] : []),
+		...(process.env.WEBKIT
+			? [
+					{
+						name: 'webkit',
+						use: {
+							browserName: 'webkit' as const,
+							// WebKit reports a Safari user agent: start with the Safari storage
+							// warning acknowledged (features.spec.ts tests the warning itself).
+							storageState: {
+								cookies: [],
+								origins: [{ origin: 'http://localhost:4173', localStorage: [{ name: 'vim-pdf-safari-ack', value: '1' }] }],
+							},
+						},
+					},
+				]
+			: []),
 	],
 });

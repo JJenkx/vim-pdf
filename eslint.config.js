@@ -29,7 +29,7 @@ export default ts.config(
 	...ts.configs.recommended,
 	...svelte.configs.recommended,
 	{
-		languageOptions: { globals: { ...globals.browser, ...globals.worker, __APP_VERSION__: 'readonly' } },
+		languageOptions: { globals: { ...globals.browser, ...globals.worker, __APP_VERSION__: 'readonly', __SOURCE_URL__: 'readonly' } },
 	},
 	{
 		files: ['**/*.svelte', '**/*.svelte.ts'],

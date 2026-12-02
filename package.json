@@ -4,6 +4,11 @@
   "private": true,
   "description": "Keyboard-driven PDF reader in the browser, modelled on Sioyek",
   "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JJenkx/vim-pdf.git"
+  },
+  "homepage": "https://jjenkx.github.io/vim-pdf/",
   "type": "module",
   "scripts": {
     "dev": "vite",

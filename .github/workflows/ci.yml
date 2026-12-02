@@ -1,0 +1,102 @@
+# Lint, type-check, unit tests, the bundle privacy check, end-to-end tests in
+# Chromium, Firefox and WebKit, and the Chromium performance budgets.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The path GitHub Pages serves the app from; every test runs under it.
+  VITE_BASE: /${{ github.event.repository.name }}/
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run check
+      - run: npm run fixtures
+      - run: npm test
+      - name: Build (includes the bundle privacy check)
+        run: npm run build
+
+  e2e:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      WEBKIT: ${{ matrix.browser == 'webkit' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run fixtures
+      - run: npm run build
+      - run: npx playwright test --project=${{ matrix.browser }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.browser }}
+          path: test-results/
+          retention-days: 7
+
+  bench:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium firefox
+      - run: npm run fixtures
+      - run: npm run build
+      # The last results from main are the baseline: a timing more than 10% slower fails.
+      - uses: actions/cache/restore@v4
+        with:
+          path: bench-baseline
+          key: bench-baseline-${{ runner.os }}-${{ github.sha }}
+          restore-keys: bench-baseline-${{ runner.os }}-
+      - name: Performance budgets
+        run: npx playwright test --project=chromium --project=firefox bench
+        env:
+          BENCH: '1'
+          BENCH_BASELINE: bench-baseline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench
+          path: test-results/bench-*.json
+      - name: Store the new baseline (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: mkdir -p bench-baseline && cp test-results/bench-*.json bench-baseline/
+      - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: bench-baseline
+          key: bench-baseline-${{ runner.os }}-${{ github.sha }}

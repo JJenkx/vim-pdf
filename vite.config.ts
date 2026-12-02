@@ -54,7 +54,11 @@ function csp(): Plugin {
 
 export default defineConfig({
 	base,
-	define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+	define: {
+		__APP_VERSION__: JSON.stringify(pkg.version),
+		// AGPL: users can always find the source of the version they run.
+		__SOURCE_URL__: JSON.stringify(process.env.VITE_SOURCE_URL ?? 'https://github.com/JJenkx/vim-pdf'),
+	},
 	resolve: {
 		alias: [
 			{

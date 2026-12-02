@@ -87,6 +87,10 @@
 					<dd>Pause after it to see the leader keys</dd>
 				</dl>
 				<button type="button" onclick={() => app.requestFile()}>Open a PDF…</button>
+				<p class="source">
+					Version {__APP_VERSION__} · Free software under the AGPL-3.0 ·
+					<a href={__SOURCE_URL__} target="_blank" rel="noopener noreferrer">Source code</a>
+				</p>
 			</section>
 		{/if}
 		{#if app.dropping}
@@ -163,6 +167,14 @@
 		gap: 0.5rem;
 		color: var(--muted);
 		pointer-events: none;
+	}
+	.empty .source {
+		margin-top: 2rem;
+		font-size: 0.8rem;
+		opacity: 0.7;
+	}
+	.empty .source a {
+		color: inherit;
 	}
 	.empty h1 {
 		margin: 0;

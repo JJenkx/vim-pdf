@@ -156,6 +156,7 @@ test('status bar and scroll bar toggles', async ({ page }) => {
 
 test.describe('Safari', () => {
 	test.use({
+		storageState: { cookies: [], origins: [] },
 		userAgent:
 			'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
 	});
@@ -170,4 +171,12 @@ test.describe('Safari', () => {
 		await expect(dlg).toHaveCount(0);
 		await expect(page.getByText(/Safari tab: data is deleted after 7 days/)).toBeVisible();
 	});
+});
+
+test('the start screen links to the source code (AGPL) without sending a referrer', async ({ page }) => {
+	await page.goto('./');
+	const link = page.getByRole('link', { name: 'Source code' });
+	await expect(link).toHaveAttribute('href', /^https:\/\/github\.com\/[^/]+\/vim-pdf$/);
+	await expect(link).toHaveAttribute('rel', /noreferrer/);
+	await expect(page.getByText(/Version \d+\.\d+\.\d+ · Free software under the AGPL-3\.0/)).toBeVisible();
 });
