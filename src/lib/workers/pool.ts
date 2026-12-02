@@ -20,6 +20,8 @@ interface Job {
 	/** Distance from the viewport, used to break ties within a priority. */
 	dist: number;
 	gen: number;
+	/** Cache the result in OPFS (previews), and serve it from there when present. */
+	persist: boolean;
 	resolve: (b: ImageBitmap | null) => void;
 }
 
@@ -123,7 +125,7 @@ export class RenderPool {
 	}
 
 	/** Queue a render. Callers must not submit a key that is already queued; use reprioritize. */
-	render(key: string, hash: string, req: RenderRequest, prio: number, dist = 0): Promise<ImageBitmap | null> {
+	render(key: string, hash: string, req: RenderRequest, prio: number, dist = 0, persist = false): Promise<ImageBitmap | null> {
 		return new Promise((resolve) => {
 			const old = this.byKey.get(key);
 			if (old) {
@@ -131,7 +133,7 @@ export class RenderPool {
 				old.resolve(null);
 				this.queue.splice(this.queue.indexOf(old), 1);
 			}
-			const job: Job = { key, hash, req, prio, dist, gen: this.generation, resolve };
+			const job: Job = { key, hash, req, prio, dist, gen: this.generation, persist, resolve };
 			this.byKey.set(key, job);
 			this.queue.push(job);
 			this.dispatch();
@@ -212,7 +214,7 @@ export class RenderPool {
 			slot.job = j;
 			void slot.ready
 				.then(() =>
-					this.call(slot, { t: 'render', id: nextId++, hash: j.hash, req: j.req }),
+					this.call(slot, { t: 'render', id: nextId++, hash: j.hash, req: j.req, preview: j.persist }),
 				)
 				.then((m) => {
 					slot.job = null;

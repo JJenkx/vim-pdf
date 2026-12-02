@@ -34,6 +34,42 @@ export async function deleteDoc(hash: string): Promise<void> {
 	} catch {
 		/* already gone */
 	}
+	try {
+		await (await dir('previews')).removeEntry(hash, { recursive: true });
+	} catch {
+		/* none cached */
+	}
+}
+
+// Preview tier cache: /previews/<hash>/<rotation>-<scale>-<page>.webp (about 20 KB each).
+
+function previewName(page: number, rotation: number, scale: number) {
+	return `${rotation}-${scale.toFixed(3)}-${page}.webp`;
+}
+
+export async function readPreview(hash: string, page: number, rotation: number, scale: number): Promise<Blob | null> {
+	try {
+		const d = await (await dir('previews')).getDirectoryHandle(hash);
+		const f = await (await d.getFileHandle(previewName(page, rotation, scale))).getFile();
+		return f.size ? f : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Write a preview (workers only: uses a sync access handle). */
+export async function writePreview(hash: string, page: number, rotation: number, scale: number, blob: Blob) {
+	const d = await (await dir('previews')).getDirectoryHandle(hash, { create: true });
+	const fh = await d.getFileHandle(previewName(page, rotation, scale), { create: true });
+	const bytes = new Uint8Array(await blob.arrayBuffer());
+	const h = await fh.createSyncAccessHandle();
+	try {
+		h.truncate(0);
+		h.write(bytes, { at: 0 });
+		h.flush();
+	} finally {
+		h.close();
+	}
 }
 
 export async function storageEstimate(): Promise<{ usage: number; quota: number } | null> {

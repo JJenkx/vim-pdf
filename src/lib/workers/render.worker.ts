@@ -3,7 +3,7 @@
 // into an OffscreenCanvas and transfers ImageBitmaps (zero-copy) to the main thread.
 import { loadMupdf, MupdfEngine } from '../engine/mupdf-adapter';
 import type { FromRender, ToRender } from './protocol';
-import { readDocSource } from '../storage/opfs';
+import { readDocSource, readPreview, writePreview } from '../storage/opfs';
 import { STREAM_THRESHOLD } from '../engine/types';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -52,12 +52,33 @@ async function handle(m: ToRender) {
 		}
 		case 'render': {
 			const t0 = performance.now();
+			const { page, rotation, scale } = m.req;
+			if (m.preview) {
+				// Previews are cached in OPFS: decoding a 20 KB image beats re-rendering a scan.
+				const cached = await readPreview(m.hash, page, rotation, scale);
+				if (cached) {
+					try {
+						const bitmap = await createImageBitmap(cached);
+						post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0 }, [bitmap]);
+						return;
+					} catch {
+						/* corrupt cache entry: render again */
+					}
+				}
+			}
 			const r = await ensureOpen(m.hash);
 			if (!r.ok) throw new Error('document not open');
 			const { width, height, pixels } = engine!.render(m.req);
 			const canvas = new OffscreenCanvas(width, height);
 			const ctx = canvas.getContext('2d')!;
 			ctx.putImageData(new ImageData(pixels as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
+			// convertToBlob snapshots the canvas now; encoding and the write happen after the reply.
+			if (m.preview) {
+				void canvas
+					.convertToBlob({ type: 'image/webp', quality: 0.8 })
+					.then((blob) => writePreview(m.hash, page, rotation, scale, blob))
+					.catch(() => {});
+			}
 			const bitmap = canvas.transferToImageBitmap();
 			post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0 }, [bitmap]);
 			return;

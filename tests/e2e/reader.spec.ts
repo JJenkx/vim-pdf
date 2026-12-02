@@ -304,3 +304,59 @@ test('privacy: only the app’s own files are requested, and workers cannot reac
 	}
 	expect(probe.errors.filter((e) => !e.includes('example.com'))).toEqual([]);
 });
+
+test('previews are cached in OPFS as small images and reused after a reload', async ({ page }) => {
+	await start(page);
+	await open(page, 'paper.pdf');
+	const listPreviews = () =>
+		page.evaluate(async () => {
+			const root = await navigator.storage.getDirectory();
+			const out: { name: string; size: number; dark: number }[] = [];
+			try {
+				const prev = await root.getDirectoryHandle('previews');
+				for await (const [, d] of (prev as any).entries()) {
+					for await (const [name, f] of (d as any).entries()) {
+						const file = await (f as FileSystemFileHandle).getFile();
+						const bmp = await createImageBitmap(file);
+						const c = new OffscreenCanvas(bmp.width, bmp.height);
+						const ctx = c.getContext('2d')!;
+						ctx.drawImage(bmp, 0, 0);
+						const px = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+						let dark = 0;
+						for (let i = 0; i < px.length; i += 4) if (px[i] < 128) dark++;
+						out.push({ name, size: file.size, dark });
+					}
+				}
+			} catch {
+				/* no previews yet */
+			}
+			return out;
+		});
+	await expect.poll(async () => (await listPreviews()).length, { timeout: 20_000 }).toBe(24);
+	const previews = await listPreviews();
+	for (const p of previews) {
+		expect(p.size).toBeLessThan(40_000);
+		expect(p.dark, `${p.name} has page content`).toBeGreaterThan(20);
+	}
+	// After a reload every preview comes from the cache: the files are not rewritten.
+	const before = await page.evaluate(async () => {
+		const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('previews')).entries().next();
+		const dir = d.value[1] as FileSystemDirectoryHandle;
+		const times: Record<string, number> = {};
+		for await (const [n, f] of (dir as any).entries()) times[n] = (await (f as FileSystemFileHandle).getFile()).lastModified;
+		return times;
+	});
+	await page.waitForTimeout(1100);
+	await page.reload();
+	await expect(status(page)).toHaveText(/\/ 24$/);
+	await expectPainted(page);
+	await page.waitForTimeout(1500);
+	const after = await page.evaluate(async () => {
+		const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('previews')).entries().next();
+		const dir = d.value[1] as FileSystemDirectoryHandle;
+		const times: Record<string, number> = {};
+		for await (const [n, f] of (dir as any).entries()) times[n] = (await (f as FileSystemFileHandle).getFile()).lastModified;
+		return times;
+	});
+	expect(after).toEqual(before);
+});

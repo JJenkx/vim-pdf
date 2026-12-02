@@ -57,4 +57,9 @@ export default ts.config(
 		files: ['scripts/**', 'tests/**', '*.config.*'],
 		languageOptions: { globals: { ...globals.node } },
 	},
+	{
+		// Browser-evaluated test code reaches into app internals through window.
+		files: ['tests/**'],
+		rules: { '@typescript-eslint/no-explicit-any': 'off' },
+	},
 );

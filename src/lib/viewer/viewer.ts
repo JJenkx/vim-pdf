@@ -600,7 +600,7 @@ export class Viewer {
 		const token = ++this.reqSeq;
 		this.inflight.set(key, token);
 		const hash = this.hash;
-		void this.pool.render(key, hash, { page: p, rotation: this.rotation, ...r }, prio, dist).then((b) => {
+		void this.pool.render(key, hash, { page: p, rotation: this.rotation, ...r }, prio, dist, isPreview(key)).then((b) => {
 			if (this.inflight.get(key) === token) this.inflight.delete(key);
 			if (!b) return;
 			if (hash !== this.hash) return b.close();
