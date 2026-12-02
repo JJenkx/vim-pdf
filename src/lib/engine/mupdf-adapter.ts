@@ -8,6 +8,7 @@ import type {
 	OpenResult,
 	OutlineEntry,
 	PageSize,
+	PageText,
 	PdfEngine,
 	RenderRequest,
 } from './types';
@@ -246,25 +247,84 @@ export class MupdfEngine implements PdfEngine {
 		if (!doc) return [];
 		const out: LinkInfo[] = [];
 		let links;
+		let ox = 0;
+		let oy = 0;
 		try {
-			links = this.page(pageIndex).getLinks();
+			const page = this.page(pageIndex);
+			[ox, oy] = page.getBounds();
+			links = page.getLinks();
 		} catch {
 			return [];
 		}
 		for (const l of links) {
 			const [x0, y0, x1, y1] = l.getBounds();
-			const uri = l.getURI();
-			let page = -1;
-			if (!l.isExternal()) {
+			const info: LinkInfo = { rect: [x0 - ox, y0 - oy, x1 - ox, y1 - oy], page: -1 };
+			if (l.isExternal()) info.uri = l.getURI();
+			else {
 				try {
-					page = doc.resolveLink(l);
+					const dest = doc.resolveLinkDestination(l);
+					info.page = typeof dest.page === 'number' ? dest.page : doc.resolveLink(l);
+					if (info.page >= 0) {
+						const [tx, ty] = this.page(info.page).getBounds();
+						if (Number.isFinite(dest.x)) info.x = Math.max(0, dest.x - tx);
+						if (Number.isFinite(dest.y)) info.y = Math.max(0, dest.y - ty);
+					}
 				} catch {
-					page = -1;
+					try {
+						info.page = doc.resolveLink(l);
+					} catch {
+						info.page = -1;
+					}
 				}
 			}
-			out.push({ rect: [x0, y0, x1, y1], page, uri: l.isExternal() ? uri : undefined });
+			out.push(info);
 		}
 		return out;
+	}
+
+	text(pageIndex: number): PageText {
+		const empty: PageText = { text: '', boxes: new Float32Array(0) };
+		let page;
+		try {
+			page = this.page(pageIndex);
+		} catch {
+			return empty;
+		}
+		const [ox, oy] = page.getBounds();
+		let st;
+		try {
+			st = page.toStructuredText('');
+		} catch {
+			return empty;
+		}
+		const chars: string[] = [];
+		const boxes: number[] = [];
+		let last = [0, 0, 0, 0];
+		const push = (c: string, b: number[]) => {
+			for (let k = 0; k < c.length; k++) {
+				chars.push(c[k]);
+				boxes.push(b[0], b[1], b[2], b[3]);
+			}
+		};
+		try {
+			st.walk({
+				onChar(c, _origin, _font, _size, q) {
+					const xs = [q[0], q[2], q[4], q[6]];
+					const ys = [q[1], q[3], q[5], q[7]];
+					last = [Math.min(...xs) - ox, Math.min(...ys) - oy, Math.max(...xs) - ox, Math.max(...ys) - oy];
+					push(c, last);
+				},
+				endLine() {
+					push('\n', [last[2], last[1], last[2], last[3]]);
+				},
+				endTextBlock() {
+					push('\n', [last[2], last[1], last[2], last[3]]);
+				},
+			});
+		} finally {
+			st.destroy();
+		}
+		return { text: chars.join(''), boxes: Float32Array.from(boxes) };
 	}
 
 	close() {

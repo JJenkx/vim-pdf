@@ -58,6 +58,16 @@ describe.skipIf(!existsSync(fx('paper.pdf')))('engine conformance', () => {
 					return { req, width: img.width, height: img.height, pixels: sha(new Uint8Array(img.pixels.buffer, img.pixels.byteOffset, img.pixels.byteLength)) };
 				}),
 				links: e.links(0),
+				text: [0, Math.min(7, info.pageCount - 1)].map((p) => {
+					const t = e.text(p);
+					return {
+						page: p,
+						length: t.text.length,
+						start: t.text.slice(0, 60),
+						text: sha(t.text),
+						boxes: sha(new Uint8Array(t.boxes.buffer, t.boxes.byteOffset, t.boxes.byteLength)),
+					};
+				}),
 			};
 			e.close();
 		}

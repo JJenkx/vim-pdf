@@ -109,7 +109,23 @@
 				"pixels": "b8a4fe07a628fddf79bd646e4475a3b6"
 			}
 		],
-		"links": []
+		"links": [],
+		"text": [
+			{
+				"page": 0,
+				"length": 1934,
+				"start": "Page 1\n\nIntroduction\n\nLine 1 of page 1. The quick brown fox ",
+				"text": "6be8c8ec09474dbeff97aea07d83cc55",
+				"boxes": "3908a517afe72d7786784e5971882309"
+			},
+			{
+				"page": 7,
+				"length": 1726,
+				"start": "Page 8\n\nLine 1 of page 8. The quick brown fox jumps over the",
+				"text": "852e110eca0d906eb67b20783f08a9a7",
+				"boxes": "8a39506f6e338f77dc292ccbae9dc753"
+			}
+		]
 	},
 	"book-1000.pdf": {
 		"pageCount": 1000,
@@ -234,7 +250,23 @@
 				"pixels": "c4fae8d6c531fd2400c830433e528ec7"
 			}
 		],
-		"links": []
+		"links": [],
+		"text": [
+			{
+				"page": 0,
+				"length": 1931,
+				"start": "Page 1\n\nChapter 1\n\nLine 1 of page 1. The quick brown fox jum",
+				"text": "d38573dc4646e4294cda5e363f6ec656",
+				"boxes": "9f3f64612a305bb54ef527419df2c547"
+			},
+			{
+				"page": 7,
+				"length": 1920,
+				"start": "Page 8\n\nLine 1 of page 8. The quick brown fox jumps over the",
+				"text": "b9aac3a69eb34b48762257d4296d0532",
+				"boxes": "ab556b2ecc4e50a1ce366e9cfdde5278"
+			}
+		]
 	},
 	"locked.pdf": {
 		"pageCount": 24,
@@ -284,6 +316,22 @@
 				"pixels": "214a0491acd71235eafb53613077e0f1"
 			}
 		],
-		"links": []
+		"links": [],
+		"text": [
+			{
+				"page": 0,
+				"length": 1934,
+				"start": "Page 1\n\nIntroduction\n\nLine 1 of page 1. The quick brown fox ",
+				"text": "6be8c8ec09474dbeff97aea07d83cc55",
+				"boxes": "3908a517afe72d7786784e5971882309"
+			},
+			{
+				"page": 7,
+				"length": 1726,
+				"start": "Page 8\n\nLine 1 of page 8. The quick brown fox jumps over the",
+				"text": "852e110eca0d906eb67b20783f08a9a7",
+				"boxes": "8a39506f6e338f77dc292ccbae9dc753"
+			}
+		]
 	}
 }

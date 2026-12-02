@@ -18,11 +18,22 @@ export interface OutlineEntry {
 }
 
 export interface LinkInfo {
-	/** [x0, y0, x1, y1] in PDF points. */
+	/** [x0, y0, x1, y1] in PDF points from the page's top-left (unrotated). */
 	rect: [number, number, number, number];
 	/** Zero-based target page for internal links, -1 otherwise. */
 	page: number;
+	/** Target point on that page, in points from its top-left, when the link names one. */
+	x?: number;
+	y?: number;
 	uri?: string;
+}
+
+/** A page's text in reading order, with one box per UTF-16 unit. */
+export interface PageText {
+	/** Lines end with '\n'; text blocks end with an extra '\n'. */
+	text: string;
+	/** x0, y0, x1, y1 per unit, in points from the page's top-left (unrotated). */
+	boxes: Float32Array;
 }
 
 export interface DocInfo {
@@ -66,6 +77,8 @@ export interface PdfEngine {
 	/** Renders RGBA pixels (opaque, white background). */
 	render(req: RenderRequest): { width: number; height: number; pixels: Uint8ClampedArray };
 	links(page: number): LinkInfo[];
+	/** The page's text with character boxes (empty for a scanned page). */
+	text(page: number): PageText;
 	close(): void;
 }
 
