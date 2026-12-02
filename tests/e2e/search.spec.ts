@@ -102,16 +102,27 @@ test('search works before the text is fully read and updates as pages arrive', a
 test('a search made before text reading has started finds matches', async ({ page }) => {
 	// Text reading waits for the first sharp page (or 1.5 s); on a slow machine a search
 	// can come first, and went to the previous document (or to none: "no document").
-	// Reopen a library document and search in the same task to get there.
+	// Reopening a library document and searching as its text work is set up gets there.
 	await openPaper(page);
 	await page.locator('input.file-input').setInputFiles(fixture('second.pdf'));
-	await expect(status(page)).toHaveText(/^1 \/ /);
+	await expect(status(page)).toHaveText('1 / 6');
+	// The text worker has moved on to second.pdf.
+	await expect.poll(() => page.evaluate(() => (window as any).vimPdf.textHash === (window as any).vimPdf.hash)).toBe(true);
 	const waiting = await page.evaluate(async () => {
 		const app = (window as any).vimPdf;
 		const hash = app.docs.find((d: any) => d.fileName === 'paper.pdf').hash;
+		// Search the moment the new document's text work is set up (and deferred).
+		const openText = app.openText;
+		let notStarted = false;
+		app.openText = function (...args: unknown[]) {
+			app.openText = openText;
+			// As on a slow machine: the first page is not sharp yet, so text work waits.
+			app.viewer.stats.firstSharpMs = 0;
+			openText.apply(app, args);
+			notStarted = app.textHash !== hash;
+			app.search.run('zebra');
+		};
 		await app.openHash(hash);
-		const notStarted = app.textHash !== hash;
-		app.search.run('zebra');
 		return notStarted;
 	});
 	expect(waiting).toBe(true);
