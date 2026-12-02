@@ -168,6 +168,7 @@ export class AppController {
 
 	async init() {
 		await this.loadConfig();
+		performance.mark('vimpdf:interactive');
 		this.dark = this.prefs.default_dark_mode;
 		this.statusbar = this.prefs.should_show_status_bar;
 		this.docs = await listDocs();
@@ -220,6 +221,9 @@ export class AppController {
 
 	// ================================================================ keys
 
+	/** Keypress-to-next-frame latencies (ms) of recent handled keys, for the benchmarks. */
+	readonly keyLatency: number[] = [];
+
 	onKey = (e: KeyboardEvent) => {
 		if (this.panel.kind !== 'none') {
 			// Panels own the keyboard; their inputs handle Escape themselves.
@@ -229,6 +233,11 @@ export class AppController {
 			e.preventDefault();
 			e.stopPropagation();
 			this.pool?.touch();
+			const t = e.timeStamp;
+			requestAnimationFrame(() => {
+				this.keyLatency.push(performance.now() - t);
+				if (this.keyLatency.length > 500) this.keyLatency.shift();
+			});
 		}
 	};
 

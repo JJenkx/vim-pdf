@@ -1,0 +1,159 @@
+// Performance budgets from the plan, measured in a real browser. Opt-in: BENCH=1.
+// Budgets fail the run on Chromium (Chrome/Edge are the target); Firefox and WebKit
+// are measured and reported only. Results go to test-results/bench-<browser>.json.
+import { expect, test, type Page } from '@playwright/test';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+test.skip(!process.env.BENCH, 'set BENCH=1 to run the benchmarks');
+test.setTimeout(180_000);
+
+const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+
+interface Result {
+	name: string;
+	ms: number;
+	budget: number;
+}
+
+const p95 = (xs: number[]) => {
+	const s = [...xs].sort((a, b) => a - b);
+	return s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] ?? NaN;
+};
+
+async function openAndWait(page: Page, name: string, pages: number) {
+	await page.locator('input.file-input').setInputFiles(fixture(name));
+	await expect(page.getByTestId('page')).toHaveText(new RegExp(`/ ${pages}$`), { timeout: 30_000 });
+}
+
+/** Time from now (in the page) until the viewer reports its first sharp page. */
+async function untilSharp(page: Page, action: () => Promise<void>): Promise<number> {
+	await page.evaluate(() => {
+		performance.clearMarks('vimpdf:first-sharp');
+		performance.mark('bench:t0');
+	});
+	await action();
+	await page.waitForFunction(() => performance.getEntriesByName('vimpdf:first-sharp').length > 0, null, { timeout: 30_000 });
+	return page.evaluate(() => {
+		const t0 = performance.getEntriesByName('bench:t0').at(-1)!.startTime;
+		return performance.getEntriesByName('vimpdf:first-sharp').at(-1)!.startTime - t0;
+	});
+}
+
+test('performance budgets', async ({ page, browserName }) => {
+	const results: Result[] = [];
+	const add = (name: string, ms: number, budget: number) => results.push({ name, ms: Math.round(ms * 10) / 10, budget });
+
+	await page.goto('/');
+	await page.waitForFunction(() => navigator.serviceWorker?.controller != null, null, { timeout: 15_000 });
+
+	// Open a new 50 MB file: hash, copy into OPFS, first page sharp.
+	add('Open a new 50 MB file (hash, copy, first page)', await untilSharp(page, () => openAndWait(page, 'big-50mb.pdf', 300)), 1000);
+
+	await openAndWait(page, 'paper.pdf', 24);
+	await openAndWait(page, 'book-1000.pdf', 1000);
+
+	// Open a library document, first page sharp.
+	const paperHash = await page.evaluate(() => (window as any).vimPdf.docs.find((d: any) => d.fileName === 'paper.pdf').hash);
+	add(
+		'Open a library document, first page sharp',
+		await untilSharp(page, () => page.evaluate((h) => (window as any).vimPdf.openHash(h), paperHash)),
+		300,
+	);
+
+	// Keypress to screen updated (line scroll, mark jump in the same document).
+	await page.evaluate(() => ((window as any).vimPdf.keyLatency.length = 0));
+	for (let i = 0; i < 40; i++) await page.keyboard.press('j');
+	await page.keyboard.press('m');
+	await page.keyboard.press('a');
+	await page.keyboard.press('G');
+	for (let i = 0; i < 10; i++) {
+		await page.keyboard.press('`');
+		await page.keyboard.press('a');
+		await page.keyboard.press('G');
+	}
+	const lat = await page.evaluate(() => [...(window as any).vimPdf.keyLatency] as number[]);
+	add('Keypress to screen updated (p95)', p95(lat), 16.7);
+
+	// Fast scrolling on the 1,000-page book: longest blank page, then time to sharp.
+	await page.evaluate((h) => (window as any).vimPdf.openHash(h), await page.evaluate(() => (window as any).vimPdf.docs.find((d: any) => d.fileName === 'book-1000.pdf').hash));
+	await expect(page.getByTestId('page')).toHaveText(/\/ 1000$/);
+	await page.waitForTimeout(1500); // let background previews start
+	await page.evaluate(() => ((window as any).vimPdf.viewer.stats.maxBlankMs = 0));
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve) => {
+				const sc = (window as any).vimPdf.viewer.scroller as HTMLElement;
+				const end = performance.now() + 3000;
+				const step = () => {
+					sc.scrollTop += sc.clientHeight * 0.6; // ~36 screens per second at 60 Hz
+					if (performance.now() < end) requestAnimationFrame(step);
+					else resolve();
+				};
+				requestAnimationFrame(step);
+			}),
+	);
+	await page.waitForTimeout(800);
+	const stats = await page.evaluate(() => ({ ...(window as any).vimPdf.viewer.stats }));
+	add('Fast scroll: longest a page stays blank', stats.maxBlankMs, 100);
+	add('Visible pages sharp after scrolling stops', stats.settleMs, 150);
+
+	// Zoom steps (keys) and time to sharp after zooming out stops.
+	await page.evaluate(() => ((window as any).vimPdf.keyLatency.length = 0));
+	for (let i = 0; i < 8; i++) await page.keyboard.press('-');
+	const zlat = await page.evaluate(() => [...(window as any).vimPdf.keyLatency] as number[]);
+	add('Each zoom step on screen (p95)', p95(zlat), 16.7);
+	await page.evaluate(() => {
+		const v = (window as any).vimPdf.viewer;
+		v.stats.settleMs = 0;
+	});
+	await page.waitForFunction(() => (window as any).vimPdf.viewer.stats.settleMs > 0, null, { timeout: 10_000 }).catch(() => {});
+	const zstats = await page.evaluate(() => ({ ...(window as any).vimPdf.viewer.stats }));
+	add('Visible pages sharp after zooming stops', zstats.settleMs || NaN, 300);
+
+	// Library picker filtering at 5,000 documents, per keystroke.
+	const filterMs = await page.evaluate(() => {
+		const app = (window as any).vimPdf;
+		const items = Array.from({ length: 5000 }, (_, i) => ({
+			id: String(i),
+			label: `Paper ${i}: on the quick estimation of brown foxes and lazy dogs, volume ${i % 97}`,
+			detail: `paper-${i}.pdf · ${i % 400} pages`,
+		}));
+		app.panel = { kind: 'picker', title: 'bench', placeholder: '', items, onPick() {} };
+		const times: number[] = [];
+		let q = '';
+		for (const ch of 'quick dogs 42') {
+			q += ch;
+			const t = performance.now();
+			app.filterItems(q);
+			times.push(performance.now() - t);
+		}
+		app.panel = { kind: 'none' };
+		return Math.max(...times);
+	});
+	add('Library picker filtering per keystroke, 5,000 documents (max)', filterMs, 16);
+
+	// Start from cache: reload with the library present.
+	await page.waitForTimeout(1200);
+	await page.reload();
+	await page.waitForFunction(() => performance.getEntriesByName('vimpdf:first-sharp').length > 0, null, { timeout: 15_000 });
+	const start = await page.evaluate(() => ({
+		interactive: performance.getEntriesByName('vimpdf:interactive')[0].startTime,
+		sharp: performance.getEntriesByName('vimpdf:first-sharp')[0].startTime,
+	}));
+	add('App start from cache to interactive', start.interactive, 300);
+	add('App start to last document page visible (sharp)', start.sharp, 500);
+
+	const mem = await page.evaluate(() => (performance as any).memory?.usedJSHeapSize ?? null);
+
+	mkdirSync('test-results', { recursive: true });
+	writeFileSync(`test-results/bench-${browserName}.json`, JSON.stringify({ browserName, results, jsHeapBytes: mem }, null, 2));
+	console.log(`\n${browserName} performance (budget in brackets):`);
+	for (const r of results) console.log(`  ${r.ms <= r.budget ? 'ok  ' : 'OVER'} ${r.name}: ${r.ms} ms [≤ ${r.budget}]`);
+	if (mem) console.log(`  JS heap: ${(mem / 1024 / 1024).toFixed(0)} MB (canvas and GPU memory not included)`);
+
+	if (browserName === 'chromium') {
+		const over = results.filter((r) => !(r.ms <= r.budget));
+		expect(over, 'budgets exceeded on Chromium').toEqual([]);
+	}
+});

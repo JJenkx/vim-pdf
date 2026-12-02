@@ -12,6 +12,12 @@ let openHash: string | null = null;
 let openPassword: string | undefined;
 const queue: ToRender[] = [];
 let ready: Promise<void> | null = null;
+/** File reads started as soon as an open request arrives, overlapping MuPDF's startup. */
+const prefetched = new Map<string, Promise<ArrayBuffer | null>>();
+
+// The first OPFS access in a fresh worker is slow (~250 ms in Chromium); start it now,
+// in parallel with compiling MuPDF.
+void navigator.storage.getDirectory().catch(() => null);
 
 function post(msg: FromRender, transfer: Transferable[] = []) {
 	self.postMessage(msg, transfer);
@@ -19,7 +25,8 @@ function post(msg: FromRender, transfer: Transferable[] = []) {
 
 async function ensureOpen(hash: string, password?: string) {
 	if (openHash === hash && engine && password === undefined) return { ok: true as const };
-	const bytes = await readDocBytes(hash);
+	const bytes = await (prefetched.get(hash) ?? readDocBytes(hash));
+	prefetched.delete(hash);
 	if (!bytes) return { ok: false as const, reason: 'missing' as const };
 	const r = engine!.open(bytes, password ?? (openHash === hash ? openPassword : undefined));
 	if (r.ok) {
@@ -101,6 +108,7 @@ self.onmessage = (ev: MessageEvent<ToRender>) => {
 		void pump();
 		return;
 	}
+	if (m.t === 'open' && openHash !== m.hash && !prefetched.has(m.hash)) prefetched.set(m.hash, readDocBytes(m.hash));
 	queue.push(m);
 	void pump();
 };

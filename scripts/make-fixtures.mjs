@@ -7,7 +7,7 @@ const out = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
 mkdirSync(out, { recursive: true });
 
 /** Build a PDF: pages of text, an outline, an optional landscape page. */
-function makePdf({ pages, title, chapters = [], landscapeAt = -1 }) {
+function makePdf({ pages, title, chapters = [], landscapeAt = -1, paddingBytes = 0 }) {
 	const objs = [];
 	const add = (s) => {
 		objs.push(s);
@@ -51,6 +51,13 @@ function makePdf({ pages, title, chapters = [], landscapeAt = -1 }) {
 		objs[root - 1] = `<< /Type /Outlines /First ${items[0]} 0 R /Last ${items[items.length - 1]} 0 R /Count ${items.length} >>`;
 		outlines = ` /Outlines ${root} 0 R /PageMode /UseOutlines`;
 	}
+	if (paddingBytes) {
+		// Incompressible filler (an unreferenced stream) to reach a realistic file size.
+		const bytes = new Uint8Array(paddingBytes);
+		for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
+		const filler = Buffer.from(bytes).toString('latin1');
+		add(`<< /Length ${filler.length} >>\nstream\n${filler}\nendstream`);
+	}
 	objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R${outlines} >>`;
 
 	let body = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
@@ -88,6 +95,11 @@ const book = makePdf({
 	chapters: Array.from({ length: 20 }, (_, i) => ({ page: i * 50, title: `Chapter ${i + 1}` })),
 });
 writeFileSync(out + 'book-1000.pdf', book);
+
+writeFileSync(
+	out + 'big-50mb.pdf',
+	makePdf({ pages: 300, title: 'Fixture 50 MB', paddingBytes: 50 * 1024 * 1024, chapters: [{ page: 0, title: 'Start' }] }),
+);
 
 const mupdf = await import('mupdf');
 const doc = mupdf.Document.openDocument(paper, 'application/pdf');

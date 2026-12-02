@@ -89,7 +89,8 @@ export class RenderPool {
 	 * outline (skipped when the caller already has them cached).
 	 */
 	async open(hash: string, opts: { password?: string; wantInfo: boolean }) {
-		await Promise.all(this.slots.map((s) => s.ready));
+		// Not waiting for the workers to be ready: each queues the request and starts reading
+		// the file while MuPDF is still compiling.
 		const results = await Promise.all(
 			this.slots.map((s, i) =>
 				this.call(s, {

@@ -97,6 +97,18 @@ export class Viewer {
 	private resizeObs: ResizeObserver;
 	private vw = 0;
 	private vh = 0;
+	/** Measurements for the performance budgets (cheap; read by benchmarks). */
+	readonly stats = {
+		/** Longest time a visible page stayed blank, ms. */
+		maxBlankMs: 0,
+		/** Time from scrolling stopping to every visible page being sharp, ms (last scroll). */
+		settleMs: 0,
+		/** From load() to the first sharp page, ms. */
+		firstSharpMs: 0,
+	};
+	private blankSince = new Map<number, number>();
+	private loadT0 = 0;
+	private settleT0 = 0;
 	onChange?: (s: ViewerSnapshot) => void;
 	onScrollSettled?: () => void;
 
@@ -141,6 +153,9 @@ export class Viewer {
 	/** Show a document. Sizes come from the worker (or the documents store cache). */
 	load(hash: string, sizes: PageSize[], pos?: Position, zoom?: number) {
 		this.clear();
+		this.loadT0 = performance.now();
+		this.stats.firstSharpMs = 0;
+		performance.mark('vimpdf:load');
 		this.hash = hash;
 		this.rawSizes = sizes;
 		this.rotation = 0;
@@ -377,6 +392,7 @@ export class Viewer {
 		clearTimeout(this.upgradeTimer);
 		this.upgradeTimer = window.setTimeout(() => {
 			this.speed = 0;
+			this.settleT0 = performance.now() - this.prefs.upgradeDelayMs;
 			this.update();
 			this.onScrollSettled?.();
 		}, this.prefs.upgradeDelayMs);
@@ -478,6 +494,7 @@ export class Viewer {
 			}
 		}
 		this.pool.prune((k) => wanted.has(k) || isPreview(k));
+		this.trackBlank(va, vb);
 		this.onChange?.(this.snapshot());
 	}
 
@@ -519,6 +536,38 @@ export class Viewer {
 		if (prev && s.baseKey !== pk && (s.baseQuality < 2 || this.tiled(s.page))) this.paint(s, pk, prev, 1);
 	}
 
+	private trackBlank(va: number, vb: number) {
+		const now = performance.now();
+		for (const p of [...this.blankSince.keys()]) if (p < va || p > vb) this.blankSince.delete(p);
+		for (let p = va; p <= vb; p++) {
+			const s = this.slots.get(p);
+			if (s && s.baseQuality === 0 && !this.blankSince.has(p)) this.blankSince.set(p, now);
+		}
+	}
+
+	/** After a paint: close blank intervals and detect "all visible pages sharp". */
+	private afterPaint(s: Slot) {
+		const t0 = this.blankSince.get(s.page);
+		if (t0 !== undefined) {
+			this.stats.maxBlankMs = Math.max(this.stats.maxBlankMs, performance.now() - t0);
+			this.blankSince.delete(s.page);
+		}
+		if (s.baseQuality < 2 || !this.layout) return;
+		if (!this.stats.firstSharpMs && this.loadT0) {
+			this.stats.firstSharpMs = performance.now() - this.loadT0;
+			performance.mark('vimpdf:first-sharp');
+		}
+		if (this.settleT0) {
+			const [va, vb] = visibleRange(this.layout, this.top, this.top + this.vh);
+			for (let p = va; p <= vb; p++) {
+				const v = this.slots.get(p);
+				if (!v || (v.baseQuality < 2 && !this.tiled(p))) return;
+			}
+			this.stats.settleMs = performance.now() - this.settleT0;
+			this.settleT0 = 0;
+		}
+	}
+
 	private paint(s: Slot, key: string, b: ImageBitmap, quality: number) {
 		const c = s.base;
 		if (c.width !== b.width || c.height !== b.height) {
@@ -528,6 +577,7 @@ export class Viewer {
 		c.getContext('2d', { alpha: false })!.drawImage(b, 0, 0);
 		s.baseKey = key;
 		s.baseQuality = quality;
+		this.afterPaint(s);
 	}
 
 	private requestPreview(p: number, prio: number, dist: number) {
