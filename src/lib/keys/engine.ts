@@ -32,6 +32,12 @@ export interface PendingState {
 export interface EngineOptions {
 	leader: KeyToken;
 	sequenceTimeout: number;
+	/**
+	 * Keep waiting at a prefix that has no binding of its own instead of dropping it after
+	 * the timeout: the key hint popup is showing what comes next, and the reader may take
+	 * their time. Escape still cancels. Ambiguous sequences still fire after the timeout.
+	 */
+	holdPrefixes?: boolean;
 }
 
 function newNode(): Node {
@@ -207,6 +213,7 @@ export class KeyEngine {
 	private armTimeout() {
 		clearTimeout(this.timer);
 		if (this.opts.sequenceTimeout <= 0) return;
+		if (this.opts.holdPrefixes && !this.node?.binding) return;
 		this.timer = setTimeout(() => {
 			const b = this.node?.binding;
 			if (b) this.fire(b);

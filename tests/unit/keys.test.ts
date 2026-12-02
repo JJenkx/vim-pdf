@@ -139,6 +139,20 @@ describe('key engine', () => {
 		vi.useRealTimers();
 	});
 
+	it('with the key popup on, waits at a prefix but still fires ambiguous bindings', () => {
+		vi.useFakeTimers();
+		const { e, got } = setup();
+		e.opts = { ...e.opts, holdPrefixes: true };
+		e.feed('g');
+		vi.advanceTimersByTime(5000);
+		expect(e.pending?.keys).toEqual(['g']);
+		e.feed('g');
+		expect(got.at(-1)?.commands).toEqual(['goto_beginning']);
+		e.feed('esc');
+		expect(e.pending).toBeNull();
+		vi.useRealTimers();
+	});
+
 	it('lets unbound single keys through to the browser', () => {
 		const { e } = setup();
 		expect(e.feed('C-r')).toBe(false);

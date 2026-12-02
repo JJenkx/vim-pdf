@@ -179,6 +179,9 @@ test('leader key popup, library and switching documents', async ({ page }) => {
 	const popup = page.locator('.which-key');
 	await expect(popup).toBeVisible();
 	await expect(popup).toContainText('Library: recent documents');
+	// It waits while the reader reads: no timeout drops the leader.
+	await page.waitForTimeout(1500);
+	await expect(popup).toBeVisible();
 	await keys(page, ['1']);
 	// Space 1 = most recent other document.
 	await expect(status(page)).toHaveText(/^9 \/ 24/);

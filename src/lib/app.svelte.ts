@@ -128,7 +128,7 @@ export class AppController {
 	private mouse = { x: -1, y: -1 };
 
 	constructor() {
-		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000 });
+		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000, holdPrefixes: true });
 		this.engine.onInvoke = (inv) => this.invoke(inv);
 		this.engine.onPending = (p) => this.setPending(p);
 		this.engine.onEscape = () => this.closePanel();
@@ -214,7 +214,11 @@ export class AppController {
 		const prefsText = (await getConfig(PREFS_USER)) ?? '';
 		this.prefs = { ...DEFAULT_PREFS, ...parsePrefsConfig(prefsText).prefs };
 		this.bindings = mergeKeyLayers([parseKeysConfig(sioyekKeys), parseKeysConfig(overrideKeys), parseKeysConfig(keysText)]);
-		this.engine.opts = { leader: leaderToken(this.prefs.leader), sequenceTimeout: this.prefs.sequence_timeout };
+		this.engine.opts = {
+			leader: leaderToken(this.prefs.leader),
+			sequenceTimeout: this.prefs.sequence_timeout,
+			holdPrefixes: this.prefs.which_key_enabled,
+		};
 		this.engine.setBindings(this.bindings);
 		if (this.viewer) this.viewer.prefs = { ...this.viewer.prefs, gap: this.prefs.page_separator_width };
 	}
