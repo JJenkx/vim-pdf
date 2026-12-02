@@ -1,0 +1,289 @@
+{
+	"paper.pdf": {
+		"pageCount": 24,
+		"broken": [],
+		"title": "Fixture Paper",
+		"sizes": "b55df9d94b7db6826ec34ba31d3577b1",
+		"firstSize": {
+			"w": 612,
+			"h": 792
+		},
+		"outline": [
+			{
+				"title": "Introduction",
+				"page": 0,
+				"depth": 0
+			},
+			{
+				"title": "Background",
+				"page": 4,
+				"depth": 0
+			},
+			{
+				"title": "Method",
+				"page": 9,
+				"depth": 0
+			},
+			{
+				"title": "Results",
+				"page": 15,
+				"depth": 0
+			},
+			{
+				"title": "Conclusion",
+				"page": 21,
+				"depth": 0
+			}
+		],
+		"renders": [
+			{
+				"req": {
+					"page": 0,
+					"scale": 1,
+					"rotation": 0
+				},
+				"width": 612,
+				"height": 792,
+				"pixels": "0d18b9f6544ca62631e7045aad18cf9e"
+			},
+			{
+				"req": {
+					"page": 7,
+					"scale": 0.5,
+					"rotation": 0
+				},
+				"width": 396,
+				"height": 306,
+				"pixels": "ee8fa118ec42289a693f0fc0ce654591"
+			},
+			{
+				"req": {
+					"page": 3,
+					"scale": 0.75,
+					"rotation": 90
+				},
+				"width": 594,
+				"height": 459,
+				"pixels": "0d38519bd48a475aed7c825487bff737"
+			},
+			{
+				"req": {
+					"page": 3,
+					"scale": 0.75,
+					"rotation": 270
+				},
+				"width": 594,
+				"height": 459,
+				"pixels": "4a7790cc8216c045613172682768fdab"
+			},
+			{
+				"req": {
+					"page": 4,
+					"scale": 2,
+					"rotation": 0,
+					"tile": {
+						"x": 512,
+						"y": 512,
+						"w": 512,
+						"h": 512
+					}
+				},
+				"width": 512,
+				"height": 512,
+				"pixels": "660e3145279acf627ca364a78b91281b"
+			},
+			{
+				"req": {
+					"page": 4,
+					"scale": 2,
+					"rotation": 180,
+					"tile": {
+						"x": 1024,
+						"y": 1024,
+						"w": 512,
+						"h": 512
+					}
+				},
+				"width": 200,
+				"height": 512,
+				"pixels": "b8a4fe07a628fddf79bd646e4475a3b6"
+			}
+		],
+		"links": []
+	},
+	"book-1000.pdf": {
+		"pageCount": 1000,
+		"broken": [],
+		"title": "Fixture Textbook",
+		"sizes": "d41f16650ff8fa127689f94649ec3de9",
+		"firstSize": {
+			"w": 612,
+			"h": 792
+		},
+		"outline": [
+			{
+				"title": "Chapter 1",
+				"page": 0,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 2",
+				"page": 50,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 3",
+				"page": 100,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 4",
+				"page": 150,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 5",
+				"page": 200,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 6",
+				"page": 250,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 7",
+				"page": 300,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 8",
+				"page": 350,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 9",
+				"page": 400,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 10",
+				"page": 450,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 11",
+				"page": 500,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 12",
+				"page": 550,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 13",
+				"page": 600,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 14",
+				"page": 650,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 15",
+				"page": 700,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 16",
+				"page": 750,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 17",
+				"page": 800,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 18",
+				"page": 850,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 19",
+				"page": 900,
+				"depth": 0
+			},
+			{
+				"title": "Chapter 20",
+				"page": 950,
+				"depth": 0
+			}
+		],
+		"renders": [
+			{
+				"req": {
+					"page": 999,
+					"scale": 0.2,
+					"rotation": 0
+				},
+				"width": 122,
+				"height": 158,
+				"pixels": "c4fae8d6c531fd2400c830433e528ec7"
+			}
+		],
+		"links": []
+	},
+	"locked.pdf": {
+		"pageCount": 24,
+		"broken": [],
+		"title": "Fixture Paper",
+		"sizes": "b55df9d94b7db6826ec34ba31d3577b1",
+		"firstSize": {
+			"w": 612,
+			"h": 792
+		},
+		"outline": [
+			{
+				"title": "Introduction",
+				"page": 0,
+				"depth": 0
+			},
+			{
+				"title": "Background",
+				"page": 4,
+				"depth": 0
+			},
+			{
+				"title": "Method",
+				"page": 9,
+				"depth": 0
+			},
+			{
+				"title": "Results",
+				"page": 15,
+				"depth": 0
+			},
+			{
+				"title": "Conclusion",
+				"page": 21,
+				"depth": 0
+			}
+		],
+		"renders": [
+			{
+				"req": {
+					"page": 0,
+					"scale": 0.5,
+					"rotation": 0
+				},
+				"width": 306,
+				"height": 396,
+				"pixels": "214a0491acd71235eafb53613077e0f1"
+			}
+		],
+		"links": []
+	}
+}
