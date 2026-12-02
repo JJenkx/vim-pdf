@@ -1,0 +1,98 @@
+// Generates test PDFs into tests/fixtures/ (git-ignored; the real corpus stays out of
+// the public repo). Plain PDF writing, plus mupdf (Node) for the encrypted copy.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const out = fileURLToPath(new URL('../tests/fixtures/', import.meta.url));
+mkdirSync(out, { recursive: true });
+
+/** Build a PDF: pages of text, an outline, an optional landscape page. */
+function makePdf({ pages, title, chapters = [], landscapeAt = -1 }) {
+	const objs = [];
+	const add = (s) => {
+		objs.push(s);
+		return objs.length;
+	};
+	const catalog = add(null);
+	const pagesObj = add(null);
+	const font = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+	const info = add(`<< /Title (${title}) /Producer (vim-pdf fixtures) >>`);
+	const pageIds = [];
+	for (let i = 0; i < pages; i++) {
+		const land = i === landscapeAt;
+		const [w, h] = land ? [792, 612] : [612, 792];
+		const chapter = chapters.find((c) => c.page === i);
+		let text = `BT /F1 36 Tf 72 ${h - 100} Td (Page ${i + 1}) Tj ET\n`;
+		if (chapter) text += `BT /F1 24 Tf 72 ${h - 150} Td (${chapter.title}) Tj ET\n`;
+		for (let l = 0; l < 30; l++) {
+			text += `BT /F1 11 Tf 72 ${h - 200 - l * 16} Td (Line ${l + 1} of page ${i + 1}. The quick brown fox jumps over the lazy dog.) Tj ET\n`;
+		}
+		// A coloured block so dark and custom modes are visible in screenshots.
+		text += `0.2 0.5 0.8 rg 72 60 120 40 re f\n`;
+		const stream = add(`<< /Length ${text.length} >>\nstream\n${text}endstream`);
+		pageIds.push(
+			add(
+				`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${w} ${h}] /Contents ${stream} 0 R /Resources << /Font << /F1 ${font} 0 R >> >> >>`,
+			),
+		);
+	}
+	objs[pagesObj - 1] = `<< /Type /Pages /Kids [${pageIds.map((p) => `${p} 0 R`).join(' ')}] /Count ${pages} >>`;
+	let outlines = '';
+	if (chapters.length) {
+		const root = add(null);
+		const items = chapters.map(() => add(null));
+		chapters.forEach((c, i) => {
+			objs[items[i] - 1] =
+				`<< /Title (${c.title}) /Parent ${root} 0 R /Dest [${pageIds[c.page]} 0 R /XYZ 0 792 0]` +
+				(i > 0 ? ` /Prev ${items[i - 1]} 0 R` : '') +
+				(i < items.length - 1 ? ` /Next ${items[i + 1]} 0 R` : '') +
+				' >>';
+		});
+		objs[root - 1] = `<< /Type /Outlines /First ${items[0]} 0 R /Last ${items[items.length - 1]} 0 R /Count ${items.length} >>`;
+		outlines = ` /Outlines ${root} 0 R /PageMode /UseOutlines`;
+	}
+	objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R${outlines} >>`;
+
+	let body = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
+	const offsets = [];
+	objs.forEach((o, i) => {
+		offsets.push(Buffer.byteLength(body, 'latin1'));
+		body += `${i + 1} 0 obj\n${o}\nendobj\n`;
+	});
+	const xref = Buffer.byteLength(body, 'latin1');
+	body += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+	for (const off of offsets) body += `${String(off).padStart(10, '0')} 00000 n \n`;
+	body += `trailer\n<< /Size ${objs.length + 1} /Root ${catalog} 0 R /Info ${info} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+	return Buffer.from(body, 'latin1');
+}
+
+const paper = makePdf({
+	pages: 24,
+	title: 'Fixture Paper',
+	landscapeAt: 7,
+	chapters: [
+		{ page: 0, title: 'Introduction' },
+		{ page: 4, title: 'Background' },
+		{ page: 9, title: 'Method' },
+		{ page: 15, title: 'Results' },
+		{ page: 21, title: 'Conclusion' },
+	],
+});
+writeFileSync(out + 'paper.pdf', paper);
+
+writeFileSync(out + 'second.pdf', makePdf({ pages: 6, title: 'Second Document', chapters: [{ page: 0, title: 'Only chapter' }] }));
+
+const book = makePdf({
+	pages: 1000,
+	title: 'Fixture Textbook',
+	chapters: Array.from({ length: 20 }, (_, i) => ({ page: i * 50, title: `Chapter ${i + 1}` })),
+});
+writeFileSync(out + 'book-1000.pdf', book);
+
+const mupdf = await import('mupdf');
+const doc = mupdf.Document.openDocument(paper, 'application/pdf');
+const enc = doc.asPDF().saveToBuffer('encrypt=aes-256,user-password=secret,owner-password=owner');
+writeFileSync(out + 'locked.pdf', enc.asUint8Array());
+
+writeFileSync(out + 'broken.pdf', Buffer.from('%PDF-1.7\nthis is not really a pdf\n'));
+console.log('fixtures written to', out);

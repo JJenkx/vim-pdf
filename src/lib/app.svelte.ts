@@ -1,0 +1,874 @@
+// The app controller. Small view state is reactive ($state); large data (documents,
+// outline, picker items) is held in $state.raw so Svelte doesn't deep-proxy it.
+// The viewer and the key engine are plain TypeScript and live outside Svelte.
+
+import sioyekKeys from '../../third_party/sioyek/keys.config?raw';
+import overrideKeys from './keys/overrides.config?raw';
+import { COMMANDS, laterLabel } from './commands/registry';
+import type { OutlineEntry } from './engine/types';
+import { fuzzyFilter } from './fuzzy';
+import {
+	DEFAULT_PREFS,
+	defaultPrefsText,
+	mergeKeyLayers,
+	parseKeysConfig,
+	parsePrefsConfig,
+	type Binding,
+	type ConfigIssue,
+	type Prefs,
+} from './keys/config';
+import { KeyEngine, leaderToken, type Invocation, type PendingState } from './keys/engine';
+import { formatKeys } from './keys/keyspec';
+import {
+	deleteDocData,
+	getConfig,
+	getDoc,
+	getMark,
+	listDocs,
+	listMarks,
+	pushHistory,
+	putConfig,
+	putDoc,
+	setMark,
+	updateDoc,
+	type DocRecord,
+	type MarkRecord,
+} from './storage/db';
+import { deleteDoc, storageEstimate } from './storage/opfs';
+import type { Position } from './viewer/layout';
+import { DEFAULT_VIEWER_PREFS, Viewer } from './viewer/viewer';
+import { RenderPool } from './workers/pool';
+import type { FromHash, ToHash } from './workers/protocol';
+import { spawnWorker } from './workers/spawn';
+import hashWorkerUrl from './workers/hash.worker.ts?worker&url';
+
+export interface PickItem {
+	id: string;
+	label: string;
+	detail?: string;
+	hint?: string;
+	indent?: number;
+}
+
+export type Panel =
+	| { kind: 'none' }
+	| {
+			kind: 'picker';
+			title: string;
+			placeholder: string;
+			items: PickItem[];
+			/** Optional extra items computed from the query (e.g. "go to page 42"). */
+			extra?: (q: string) => PickItem[];
+			onPick: (item: PickItem) => void;
+			selected?: number;
+	  }
+	| {
+			kind: 'prompt';
+			title: string;
+			placeholder: string;
+			input: 'text' | 'number' | 'password';
+			onSubmit: (value: string) => void;
+	  }
+	| { kind: 'config'; name: string; text: string; readonly: boolean; issues: ConfigIssue[] }
+	| { kind: 'confirm'; text: string; onYes: () => void };
+
+export const KEYS_USER = 'keys_user.config';
+export const PREFS_USER = 'prefs_user.config';
+
+const HISTORY_MEMORY = 200;
+
+interface JumpState {
+	hash: string;
+	position: Position;
+}
+
+export class AppController {
+	// ---- small reactive view state
+	page = $state(0);
+	pageCount = $state(0);
+	zoom = $state(1);
+	title = $state('');
+	hash = $state('');
+	panel: Panel = $state.raw({ kind: 'none' });
+	pending: PendingState | null = $state.raw(null);
+	showWhichKey = $state(false);
+	message = $state('');
+	dark = $state(false);
+	custom = $state(false);
+	presentation = $state(false);
+	statusbar = $state(true);
+	scrollbar = $state(true);
+	loading = $state(false);
+	dropping = $state(false);
+	prefs: Prefs = $state.raw({ ...DEFAULT_PREFS });
+	docs: DocRecord[] = $state.raw([]);
+	marks: MarkRecord[] = $state.raw([]);
+	outline: OutlineEntry[] = $state.raw([]);
+	bindings: Binding[] = $state.raw([]);
+	updateReady: (() => void) | null = $state.raw(null);
+	storage: { usage: number; quota: number } | null = $state.raw(null);
+	lastJumpMs = $state(0);
+
+	// ---- non-reactive internals
+	viewer: Viewer | null = null;
+	pool: RenderPool | null = null;
+	engine: KeyEngine;
+	private hashWorker: Worker | null = null;
+	private hashCalls = new Map<number, (m: FromHash) => void>();
+	private nextHashId = 1;
+	private msgTimer = 0;
+	private whichKeyTimer = 0;
+	private saveTimer = 0;
+	private lastSave = 0;
+	private jumps: JumpState[] = [];
+	private jumpIdx = 0;
+	private fileInput: HTMLInputElement | null = null;
+	private mouse = { x: -1, y: -1 };
+
+	constructor() {
+		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000 });
+		this.engine.onInvoke = (inv) => this.invoke(inv);
+		this.engine.onPending = (p) => this.setPending(p);
+		this.engine.onEscape = () => this.closePanel();
+	}
+
+	// ================================================================ setup
+
+	/** Mount the viewer into its host element (called once by ViewerHost). */
+	mountViewer(host: HTMLElement) {
+		this.pool = new RenderPool();
+		this.viewer = new Viewer(host, this.pool, {
+			...DEFAULT_VIEWER_PREFS,
+			gap: this.prefs.page_separator_width,
+			cacheBytes: this.prefs.bitmap_cache_mb * 1024 * 1024,
+		});
+		this.viewer.onChange = (s) => {
+			this.page = s.page;
+			this.pageCount = s.pageCount;
+			this.zoom = s.zoom;
+			this.queueSave();
+		};
+		host.addEventListener('mousemove', (e) => {
+			const r = this.viewer!.scroller.getBoundingClientRect();
+			this.mouse = { x: e.clientX - r.left, y: e.clientY - r.top };
+		});
+		return () => {
+			this.viewer?.destroy();
+			this.pool?.terminate();
+			this.viewer = null;
+			this.pool = null;
+		};
+	}
+
+	setFileInput(el: HTMLInputElement) {
+		this.fileInput = el;
+	}
+
+	async init() {
+		await this.loadConfig();
+		this.dark = this.prefs.default_dark_mode;
+		this.statusbar = this.prefs.should_show_status_bar;
+		try {
+			if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
+		} catch {
+			/* not supported */
+		}
+		this.docs = await listDocs();
+		if (this.docs.length) localStorage.setItem('vim-pdf-used', '1');
+		this.consumeLaunchQueue();
+		// A file opened from the OS reaches the consumer in a later task.
+		await new Promise((r) => setTimeout(r, 0));
+		if (!this.launched && this.docs[0]) await this.openHash(this.docs[0].hash);
+		if (!this.docs.length && localStorage.getItem('vim-pdf-used'))
+			this.flash('The library is empty but this app was used before: browser storage may have been cleared.', 10000);
+	}
+
+	private launched = false;
+
+	/** Files opened from the OS (default PDF handler / Open with) arrive here, never in the URL. */
+	private consumeLaunchQueue() {
+		const lq = (window as unknown as { launchQueue?: { setConsumer(cb: (p: { files: FileSystemFileHandle[] }) => void): void } })
+			.launchQueue;
+		lq?.setConsumer(async (params) => {
+			const f = params.files?.[0];
+			if (!f) return;
+			this.launched = true;
+			await this.openFile(await f.getFile());
+		});
+	}
+
+	async loadConfig() {
+		const keysText = (await getConfig(KEYS_USER)) ?? '';
+		const prefsText = (await getConfig(PREFS_USER)) ?? '';
+		this.prefs = { ...DEFAULT_PREFS, ...parsePrefsConfig(prefsText).prefs };
+		this.bindings = mergeKeyLayers([parseKeysConfig(sioyekKeys), parseKeysConfig(overrideKeys), parseKeysConfig(keysText)]);
+		this.engine.opts = { leader: leaderToken(this.prefs.leader), sequenceTimeout: this.prefs.sequence_timeout };
+		this.engine.setBindings(this.bindings);
+		if (this.viewer) this.viewer.prefs = { ...this.viewer.prefs, gap: this.prefs.page_separator_width };
+	}
+
+	// ================================================================ keys
+
+	onKey = (e: KeyboardEvent) => {
+		if (this.panel.kind !== 'none') {
+			// Panels own the keyboard; their inputs handle Escape themselves.
+			return;
+		}
+		if (this.engine.handle(e)) {
+			e.preventDefault();
+			e.stopPropagation();
+			this.pool?.touch();
+		}
+	};
+
+	private setPending(p: PendingState | null) {
+		this.pending = p;
+		clearTimeout(this.whichKeyTimer);
+		if (!p) {
+			this.showWhichKey = false;
+			return;
+		}
+		if (!this.prefs.which_key_enabled) return;
+		if (this.showWhichKey || this.prefs.which_key_delay <= 0) {
+			this.showWhichKey = true;
+			return;
+		}
+		this.whichKeyTimer = window.setTimeout(() => (this.showWhichKey = true), this.prefs.which_key_delay);
+	}
+
+	/** Keys bound to a command, for the palette. */
+	keysFor(command: string): string {
+		return this.bindings
+			.filter((b) => b.commands.length === 1 && b.commands[0] === command)
+			.slice(0, 2)
+			.map((b) => formatKeys(b.keys))
+			.join(', ');
+	}
+
+	/** Recent documents other than the open one: Leader 1–9 and Leader Leader. */
+	get recent(): DocRecord[] {
+		return this.docs.filter((d) => d.hash !== this.hash);
+	}
+
+	// ================================================================ commands
+
+	private invoke(inv: Invocation) {
+		const t0 = performance.now();
+		for (const c of inv.commands) this.run(c, inv.count, inv.symbol);
+		this.lastJumpMs = performance.now() - t0;
+	}
+
+	run(name: string, count: number | null = null, symbol?: string) {
+		const v = this.viewer;
+		const n = count ?? 1;
+		const def = COMMANDS[name];
+		if (!def) return this.flash(`Unknown command: ${name}`);
+		const later = laterLabel(def);
+		if (later) return this.flash(`${name}: ${later}`);
+		const needsDoc = !['command', 'open_document', 'open_prev_doc', 'open_last_document', 'keys_user', 'prefs_user', 'keys', 'prefs', 'toggle_dark_mode', 'toggle_custom_color', 'toggle_statusbar', 'toggle_scrollbar', 'toggle_fullscreen'].includes(name) && !name.startsWith('open_recent_');
+		if (needsDoc && (!v || !this.hash)) return this.flash('No document open. Press Space o to open a file.');
+		const lineDy = 36 * this.prefs.vertical_move_amount * (v?.zoom ?? 1);
+		const lineDx = 36 * this.prefs.horizontal_move_amount * (v?.zoom ?? 1);
+		switch (name) {
+			case 'goto_beginning':
+				this.jump(() => (count ? v!.gotoPage(count - 1) : v!.gotoPage(0)));
+				break;
+			case 'goto_end':
+				this.jump(() => (count ? v!.gotoPage(count - 1) : v!.gotoPage(v!.pageCount - 1, 'bottom')));
+				break;
+			case 'goto_page_with_page_number':
+				if (count) this.jump(() => v!.gotoPage(count - 1));
+				else this.promptPage();
+				break;
+			case 'next_page':
+				if (this.presentation) v!.gotoPage(v!.currentPage + n);
+				else v!.nextPage(n);
+				break;
+			case 'previous_page':
+				if (this.presentation) v!.gotoPage(v!.currentPage - n);
+				else v!.nextPage(-n);
+				break;
+			case 'screen_down':
+				if (this.presentation) v!.gotoPage(v!.currentPage + n);
+				else v!.screen(n, this.prefs.move_screen_ratio);
+				break;
+			case 'screen_up':
+				if (this.presentation) v!.gotoPage(v!.currentPage - n);
+				else v!.screen(-n, this.prefs.move_screen_ratio);
+				break;
+			case 'move_down':
+			case 'move_visual_mark_down':
+				if (this.presentation) v!.gotoPage(v!.currentPage + n);
+				else v!.scrollBy(lineDy * n);
+				break;
+			case 'move_up':
+			case 'move_visual_mark_up':
+				if (this.presentation) v!.gotoPage(v!.currentPage - n);
+				else v!.scrollBy(-lineDy * n);
+				break;
+			// Sioyek's move_left/right move the document, so the view goes the other way.
+			case 'move_left':
+				v!.scrollBy(0, lineDx * n);
+				break;
+			case 'move_right':
+				v!.scrollBy(0, -lineDx * n);
+				break;
+			case 'goto_top_of_page':
+				v!.pageTop();
+				break;
+			case 'goto_bottom_of_page':
+				v!.pageBottom();
+				break;
+			case 'goto_left':
+				v!.horizontal('left', false);
+				break;
+			case 'goto_right':
+				v!.horizontal('right', false);
+				break;
+			case 'goto_left_smart':
+				v!.horizontal('left', true);
+				break;
+			case 'goto_right_smart':
+				v!.horizontal('right', true);
+				break;
+
+			case 'prev_state':
+				void this.historyStep(-n, false);
+				break;
+			case 'next_state':
+				void this.historyStep(n, false);
+				break;
+			case 'pop_state':
+				void this.historyStep(-1, true);
+				break;
+
+			case 'zoom_in':
+				v!.zoomBy(this.prefs.zoom_inc_factor ** n);
+				break;
+			case 'zoom_out':
+				v!.zoomBy(this.prefs.zoom_inc_factor ** -n);
+				break;
+			case 'zoom_in_cursor':
+				v!.zoomBy(this.prefs.zoom_inc_factor ** n, this.mouse.x >= 0 ? this.mouse : undefined);
+				break;
+			case 'zoom_out_cursor':
+				v!.zoomBy(this.prefs.zoom_inc_factor ** -n, this.mouse.x >= 0 ? this.mouse : undefined);
+				break;
+			case 'fit_to_page_width':
+				v!.fitWidth(false);
+				break;
+			case 'fit_to_page_width_smart':
+				v!.fitWidth(true);
+				break;
+			case 'fit_to_page_height':
+				v!.fitHeight(false);
+				break;
+			case 'fit_to_page_height_smart':
+				v!.fitHeight(true);
+				break;
+			case 'fit_to_page_width_ratio':
+				v!.fitWidth(false);
+				v!.setZoom(v!.zoom * 0.75);
+				break;
+			case 'rotate_clockwise':
+				v!.rotate(90 * n);
+				break;
+			case 'rotate_counterclockwise':
+				v!.rotate(-90 * n);
+				break;
+
+			case 'goto_toc':
+				this.openToc();
+				break;
+			case 'next_chapter':
+				this.chapter(n);
+				break;
+			case 'prev_chapter':
+				this.chapter(-n);
+				break;
+
+			case 'set_mark':
+				if (symbol) void this.setMarkAt(symbol);
+				break;
+			case 'goto_mark':
+				if (symbol) void this.gotoMark(symbol);
+				break;
+
+			case 'toggle_dark_mode':
+				this.dark = !this.dark;
+				if (this.dark) this.custom = false;
+				break;
+			case 'toggle_custom_color':
+				this.custom = !this.custom;
+				if (this.custom) this.dark = false;
+				break;
+			case 'toggle_presentation_mode':
+				this.presentation = !this.presentation;
+				if (this.presentation) {
+					const p = v!.currentPage;
+					v!.fitHeight(false);
+					v!.gotoPage(p);
+				} else v!.fitWidth(false);
+				break;
+			case 'toggle_statusbar':
+				this.statusbar = !this.statusbar;
+				break;
+			case 'toggle_scrollbar':
+				this.scrollbar = !this.scrollbar;
+				break;
+			case 'toggle_fullscreen':
+				if (document.fullscreenElement) void document.exitFullscreen();
+				else void document.documentElement.requestFullscreen().catch(() => {});
+				break;
+
+			case 'open_document':
+				this.requestFile();
+				break;
+			case 'open_prev_doc':
+				void this.openLibrary();
+				break;
+			case 'open_last_document':
+				if (this.recent[0]) void this.openHash(this.recent[0].hash);
+				else this.flash('No previous document');
+				break;
+			case 'reload':
+				void this.openHash(this.hash, { keepPosition: true });
+				break;
+			case 'close_document':
+			case 'quit':
+				this.closeDocument();
+				break;
+			case 'delete_document':
+				this.confirmDelete(this.hash);
+				break;
+
+			case 'command':
+				this.openPalette();
+				break;
+			case 'keys_user':
+				void this.openConfig(KEYS_USER, false);
+				break;
+			case 'prefs_user':
+				void this.openConfig(PREFS_USER, false);
+				break;
+			case 'keys':
+				this.panel = { kind: 'config', name: 'keys.config (Sioyek defaults + app overrides)', text: `${overrideKeys}\n\n# ---- Sioyek's keys.config (GPLv3) ----\n${sioyekKeys}`, readonly: true, issues: [] };
+				break;
+			case 'prefs':
+				this.panel = { kind: 'config', name: 'prefs.config (defaults)', text: defaultPrefsText(), readonly: true, issues: [] };
+				break;
+
+			default:
+				if (name.startsWith('open_recent_')) {
+					const i = Number(name.slice('open_recent_'.length)) - 1;
+					const d = this.recent[i];
+					if (d) void this.openHash(d.hash);
+					else this.flash(`No recent document ${i + 1}`);
+				} else this.flash(`${name}: not implemented`);
+		}
+	}
+
+	// ================================================================ history (jump list)
+
+	/** Record the current state before a jump, Sioyek style: forward states are discarded. */
+	private recordJump() {
+		if (!this.viewer || !this.hash) return;
+		const st = { hash: this.hash, position: this.viewer.position };
+		this.jumps.length = this.jumpIdx;
+		this.jumps.push(st);
+		if (this.jumps.length > HISTORY_MEMORY) this.jumps.shift();
+		this.jumpIdx = this.jumps.length;
+		void pushHistory(st.hash, st.position);
+	}
+
+	private jump(fn: () => void) {
+		this.recordJump();
+		fn();
+	}
+
+	private async historyStep(delta: number, pop: boolean) {
+		if (!this.viewer) return;
+		if (delta < 0 && this.jumpIdx === this.jumps.length) {
+			// Save where we are so next_state can come back.
+			this.jumps.push({ hash: this.hash, position: this.viewer.position });
+		}
+		const target = this.jumpIdx + delta;
+		if (target < 0 || target >= this.jumps.length) return this.flash(delta < 0 ? 'Start of history' : 'End of history');
+		if (pop) this.jumps.splice(this.jumpIdx);
+		this.jumpIdx = target;
+		const st = this.jumps[target];
+		if (st.hash !== this.hash) await this.openHash(st.hash, { position: st.position, fromHistory: true });
+		else this.viewer.goto(st.position);
+	}
+
+	// ================================================================ marks
+
+	private async setMarkAt(letter: string) {
+		if (!this.viewer) return;
+		const existing = this.marks.find((m) => m.letter === letter);
+		await setMark(this.hash, letter, this.viewer.position);
+		this.marks = await listMarks(this.hash);
+		this.flash(`${existing ? 'Moved' : 'Set'} mark ${letter} on page ${this.viewer.position.page + 1}`);
+	}
+
+	private async gotoMark(letter: string) {
+		const m = await getMark(this.hash, letter);
+		if (!m) return this.flash(`Mark ${letter} is not set`);
+		this.recordJump();
+		if (m.doc !== this.hash) await this.openHash(m.doc, { position: m.position, fromHistory: true });
+		else this.viewer?.goto(m.position);
+	}
+
+	// ================================================================ table of contents
+
+	private openToc() {
+		if (!this.outline.length) return this.flash('This document has no table of contents');
+		const items: PickItem[] = this.outline.map((o, i) => ({
+			id: String(i),
+			label: o.title || '(untitled)',
+			hint: o.page >= 0 ? String(o.page + 1) : '',
+			indent: o.depth,
+		}));
+		// Select the entry for the current page.
+		let sel = 0;
+		const cur = this.viewer?.currentPage ?? 0;
+		this.outline.forEach((o, i) => {
+			if (o.page >= 0 && o.page <= cur) sel = i;
+		});
+		this.panel = {
+			kind: 'picker',
+			title: 'Table of contents',
+			placeholder: 'Filter chapters',
+			items,
+			selected: sel,
+			onPick: (it) => {
+				const o = this.outline[Number(it.id)];
+				this.closePanel();
+				if (o.page >= 0) this.jump(() => this.viewer!.gotoPage(o.page));
+			},
+		};
+	}
+
+	private chapter(delta: number) {
+		const cur = this.viewer!.currentPage;
+		const pages = [...new Set(this.outline.filter((o) => o.page >= 0).map((o) => o.page))].sort((a, b) => a - b);
+		if (!pages.length) return this.flash('No chapters');
+		let target: number | undefined;
+		if (delta > 0) target = pages.filter((p) => p > cur)[delta - 1];
+		else {
+			const before = pages.filter((p) => p < cur);
+			target = before[before.length + delta];
+		}
+		if (target === undefined) return this.flash(delta > 0 ? 'Last chapter' : 'First chapter');
+		this.jump(() => this.viewer!.gotoPage(target));
+	}
+
+	// ================================================================ panels
+
+	closePanel() {
+		if (this.panel.kind !== 'none') this.panel = { kind: 'none' };
+		this.viewer?.scroller.focus({ preventScroll: true });
+	}
+
+	private promptPage() {
+		this.panel = {
+			kind: 'prompt',
+			title: `Go to page (1–${this.pageCount})`,
+			placeholder: 'Page number',
+			input: 'number',
+			onSubmit: (v) => {
+				const p = parseInt(v, 10);
+				this.closePanel();
+				if (Number.isFinite(p)) this.jump(() => this.viewer!.gotoPage(p - 1));
+			},
+		};
+	}
+
+	openPalette() {
+		const items: PickItem[] = Object.entries(COMMANDS)
+			.filter(([, d]) => d.later !== 'dropped')
+			.map(([name, d]) => ({
+				id: name,
+				label: name,
+				detail: d.desc + (d.later ? ` (phase ${d.later})` : ''),
+				hint: this.keysFor(name),
+			}));
+		this.panel = {
+			kind: 'picker',
+			title: 'Commands',
+			placeholder: 'Command, or a page number',
+			items,
+			extra: (q) => {
+				const m = /^\s*(\d+)\s*$/.exec(q);
+				return m && this.hash ? [{ id: `page:${m[1]}`, label: `Go to page ${m[1]}`, hint: '' }] : [];
+			},
+			onPick: (it) => {
+				this.closePanel();
+				if (it.id.startsWith('page:')) {
+					const p = Number(it.id.slice(5));
+					this.jump(() => this.viewer!.gotoPage(p - 1));
+				} else this.run(it.id);
+			},
+		};
+	}
+
+	async openLibrary() {
+		this.docs = await listDocs();
+		this.storage = await storageEstimate();
+		const items: PickItem[] = this.docs.map((d) => ({
+			id: d.hash,
+			label: d.title || d.fileName,
+			detail: `${d.fileName} · ${d.pageCount} pages · ${fmtBytes(d.size)}`,
+			hint: d.hash === this.hash ? 'open' : fmtAgo(d.lastOpened),
+		}));
+		if (!items.length) return this.flash('The library is empty. Press Space o to open a file.');
+		this.panel = {
+			kind: 'picker',
+			title: 'Library',
+			placeholder: 'Filter documents (most recent first)',
+			items,
+			selected: this.docs.length > 1 && this.docs[0].hash === this.hash ? 1 : 0,
+			onPick: (it) => {
+				this.closePanel();
+				if (it.id !== this.hash) void this.openHash(it.id);
+			},
+		};
+	}
+
+	private confirmDelete(hash: string) {
+		const d = this.docs.find((x) => x.hash === hash);
+		if (!d) return;
+		this.panel = {
+			kind: 'confirm',
+			text: `Delete “${d.title || d.fileName}” from the library, with its marks and history?`,
+			onYes: async () => {
+				this.closePanel();
+				if (hash === this.hash) this.closeDocument();
+				await deleteDoc(hash);
+				await deleteDocData(hash);
+				this.docs = await listDocs();
+				this.flash('Deleted');
+			},
+		};
+	}
+
+	async openConfig(name: string, readonly: boolean) {
+		const text = (await getConfig(name)) ?? (name === KEYS_USER ? KEYS_TEMPLATE : PREFS_TEMPLATE);
+		this.panel = { kind: 'config', name, text, readonly, issues: [] };
+	}
+
+	/** Validate and save a config file. Returns the issues; saves only when there are none. */
+	async saveConfig(name: string, text: string): Promise<ConfigIssue[]> {
+		const issues = name === KEYS_USER ? parseKeysConfig(text).issues : parsePrefsConfig(text).issues;
+		if (issues.length) {
+			this.panel = { kind: 'config', name, text, readonly: false, issues };
+			return issues;
+		}
+		await putConfig(name, text);
+		await this.loadConfig();
+		this.closePanel();
+		this.flash(`Saved ${name}`);
+		return [];
+	}
+
+	pick(item: PickItem) {
+		if (this.panel.kind === 'picker') this.panel.onPick(item);
+	}
+
+	filterItems(q: string): PickItem[] {
+		if (this.panel.kind !== 'picker') return [];
+		const p = this.panel;
+		const extra = p.extra?.(q) ?? [];
+		return [...extra, ...fuzzyFilter(p.items, q, (i) => `${i.label} ${i.detail ?? ''}`)];
+	}
+
+	// ================================================================ files
+
+	requestFile() {
+		const w = window as unknown as {
+			showOpenFilePicker?: (o: object) => Promise<FileSystemFileHandle[]>;
+		};
+		if (w.showOpenFilePicker) {
+			w.showOpenFilePicker({
+				types: [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }],
+				excludeAcceptAllOption: false,
+			})
+				.then(async ([h]) => this.openFile(await h.getFile()))
+				.catch(() => {
+					/* cancelled */
+				});
+		} else this.fileInput?.click();
+	}
+
+	private hashFile(file: File): Promise<FromHash> {
+		if (!this.hashWorker) {
+			this.hashWorker = spawnWorker(hashWorkerUrl, 'import');
+			this.hashWorker.onmessage = (e: MessageEvent<FromHash>) => {
+				const cb = this.hashCalls.get(e.data.id);
+				this.hashCalls.delete(e.data.id);
+				cb?.(e.data);
+			};
+		}
+		const id = this.nextHashId++;
+		return new Promise((resolve) => {
+			this.hashCalls.set(id, resolve);
+			this.hashWorker!.postMessage({ t: 'import', id, file } satisfies ToHash);
+		});
+	}
+
+	async openFile(file: File) {
+		if (file.type && file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
+			return this.flash(`Not a PDF: ${file.name}`);
+		}
+		this.loading = true;
+		this.flash(`Opening ${file.name}…`, 60000);
+		const r = await this.hashFile(file);
+		if (r.t === 'error') {
+			this.loading = false;
+			return this.flash(`Could not store ${file.name}: ${r.message}`);
+		}
+		const now = Date.now();
+		const existing = await getDoc(r.hash);
+		if (!existing) {
+			await putDoc({
+				hash: r.hash,
+				title: file.name.replace(/\.pdf$/i, ''),
+				fileName: file.name,
+				pageCount: 0,
+				size: r.size,
+				added: now,
+				lastOpened: now,
+			});
+		}
+		localStorage.setItem('vim-pdf-used', '1');
+		await this.openHash(r.hash);
+	}
+
+	async openHash(
+		hash: string,
+		opts: { position?: Position; keepPosition?: boolean; password?: string; fromHistory?: boolean } = {},
+	) {
+		if (!this.viewer || !this.pool) return;
+		const rec = await getDoc(hash);
+		if (!rec) return this.flash('That document is no longer in the library');
+		if (this.hash && hash !== this.hash && !opts.fromHistory) this.recordJump();
+		this.saveNow();
+		this.loading = true;
+		const t0 = performance.now();
+		const password = opts.password ?? rec.password;
+		const res = await this.pool.open(hash, { password, wantInfo: !rec.sizes || !!opts.password });
+		if (!res.ok) {
+			this.loading = false;
+			if (res.reason === 'password') return this.askPassword(hash, !!password);
+			if (res.reason === 'missing') return this.flash('The stored copy is missing; open the file again.');
+			return this.flash(`Could not open: ${res.message ?? 'damaged file'}`);
+		}
+		let info = rec;
+		if (res.info) {
+			info = {
+				...rec,
+				pageCount: res.info.pageCount,
+				sizes: res.info.sizes,
+				outline: res.info.outline,
+				title: res.info.title?.trim() || rec.title,
+				password: opts.password ?? rec.password,
+			};
+		}
+		info = { ...info, lastOpened: Date.now() };
+		await putDoc(info);
+		if (this.hash && this.hash !== hash) this.pool.close(this.hash);
+		this.hash = hash;
+		this.title = info.title || info.fileName;
+		this.outline = info.outline ?? [];
+		document.title = `${this.title} — Vim PDF`;
+		const pos = opts.position ?? (opts.keepPosition && this.viewer ? this.viewer.position : info.position);
+		this.viewer.load(hash, info.sizes!, pos, opts.keepPosition ? this.viewer.zoom : info.zoom);
+		this.pageCount = info.pageCount;
+		this.docs = await listDocs();
+		this.marks = await listMarks(hash);
+		this.loading = false;
+		this.message = '';
+		this.lastJumpMs = performance.now() - t0;
+	}
+
+	private askPassword(hash: string, wrong: boolean) {
+		this.panel = {
+			kind: 'prompt',
+			title: wrong ? 'Wrong password. Try again' : 'This PDF needs a password',
+			placeholder: 'Password (remembered, unencrypted)',
+			input: 'password',
+			onSubmit: (pw) => {
+				this.closePanel();
+				void this.openHash(hash, { password: pw });
+			},
+		};
+	}
+
+	closeDocument() {
+		if (!this.hash) return;
+		this.saveNow();
+		this.pool?.close(this.hash);
+		this.viewer?.clear();
+		this.hash = '';
+		this.title = '';
+		this.outline = [];
+		this.pageCount = 0;
+		document.title = 'Vim PDF';
+	}
+
+	// ================================================================ persistence
+
+	private queueSave() {
+		if (!this.hash) return;
+		const since = Date.now() - this.lastSave;
+		if (since >= 1000) this.saveNow();
+		else if (!this.saveTimer) this.saveTimer = window.setTimeout(() => this.saveNow(), 1000 - since);
+	}
+
+	/** Last position: at most once a second while scrolling, and on blur. */
+	saveNow() {
+		clearTimeout(this.saveTimer);
+		this.saveTimer = 0;
+		if (!this.hash || !this.viewer || !this.viewer.pageCount) return;
+		this.lastSave = Date.now();
+		void updateDoc(this.hash, { position: this.viewer.position, zoom: this.viewer.fit === 'none' ? this.viewer.zoom : undefined });
+	}
+
+	// ================================================================ misc
+
+	flash(msg: string, ms = 3000) {
+		this.message = msg;
+		clearTimeout(this.msgTimer);
+		this.msgTimer = window.setTimeout(() => (this.message = ''), ms);
+	}
+}
+
+const KEYS_TEMPLATE = `# keys_user.config — your key bindings, in Sioyek's syntax.
+# Each line: <command> <keys>. Later lines override defaults on the same keys.
+# Chain commands with ";". "unbind <keys>" removes a default binding.
+# The leader is written <leader> (Space by default; change it in prefs_user.config).
+# Examples:
+# next_page               J
+# previous_page           K
+# open_prev_doc           <leader>b
+`;
+
+const PREFS_TEMPLATE = `# prefs_user.config — one "<name> <value>" per line.
+# Run the "prefs" command to see every preference with its default.
+# which_key_delay 300
+`;
+
+export function fmtBytes(n: number): string {
+	if (n < 1024) return `${n} B`;
+	if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
+	if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+	return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+export function fmtAgo(t: number): string {
+	const s = (Date.now() - t) / 1000;
+	if (s < 60) return 'just now';
+	if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+	if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+	return `${Math.floor(s / 86400)} d ago`;
+}

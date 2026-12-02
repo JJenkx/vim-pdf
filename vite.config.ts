@@ -3,6 +3,9 @@ import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { VitePWA } from 'vite-plugin-pwa';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
 
 const base = process.env.VITE_BASE ?? '/';
 
@@ -51,11 +54,12 @@ function csp(): Plugin {
 
 export default defineConfig({
 	base,
+	define: { __APP_VERSION__: JSON.stringify(pkg.version) },
 	resolve: {
 		alias: [
 			{
 				// mupdf's package exports hide the .wasm file; expose its URL to the worker bootstrap.
-				find: /^mupdf-wasm-url$/,
+				find: /^mupdf-wasm-url(?=\?|$)/,
 				replacement: fileURLToPath(new URL('./node_modules/mupdf/dist/mupdf-wasm.wasm', import.meta.url)),
 			},
 		],
