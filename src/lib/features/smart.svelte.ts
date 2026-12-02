@@ -12,7 +12,8 @@ import type { TextClient } from '../workers/text-client';
 export interface SmartHost {
 	hash: string;
 	viewer: Viewer | null;
-	text: TextClient | null;
+	/** The text worker, told about the open document now if it was waiting for the first sharp page. */
+	textNow(): TextClient | null;
 	chars: PageTextCache;
 }
 
@@ -64,7 +65,7 @@ export class SmartJump {
 	}
 
 	async resolveRef(page: number, ref: Ref): Promise<{ what: string; targets: Target[] }> {
-		const text = this.host.text;
+		const text = this.host.textNow();
 		const what = describeRef(ref);
 		if (!text) return { what, targets: [] };
 		const patterns = targetPatterns(ref);

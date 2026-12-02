@@ -10,7 +10,8 @@ import type { TextClient } from '../workers/text-client';
 
 export interface SearchHost {
 	viewer: Viewer | null;
-	text: TextClient | null;
+	/** The text worker, told about the open document now if it was waiting for the first sharp page. */
+	textNow(): TextClient | null;
 	/** Typing pauses background rendering, like scrolling does. */
 	pool: { touch(): void } | null;
 	chars: PageTextCache;
@@ -77,7 +78,7 @@ export class Search {
 		this.error = '';
 		this.setHits([]);
 		this.index = -1;
-		const text = this.host.text;
+		const text = query ? this.host.textNow() : null;
 		if (!query || !text) {
 			this.complete = true;
 			this.host.viewer?.refreshMarks();

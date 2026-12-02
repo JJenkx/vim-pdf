@@ -198,12 +198,16 @@ export class AppController {
 	pool: RenderPool | null = null;
 	text: TextClient | null = null;
 	/** Character boxes of recently used pages (selection, highlights, matches). */
-	readonly chars = new PageTextCache(() => {
-		// A page's text is wanted (a selection, a match): start text work now if it was
-		// waiting for the first sharp page.
+	/**
+	 * The text worker, for a request about the open document (a search, a page's text):
+	 * text work starts now if it was waiting for the first sharp page, so the worker
+	 * knows the document when the request arrives.
+	 */
+	textNow(): TextClient | null {
 		this.textGo?.();
 		return this.text;
-	});
+	}
+	readonly chars = new PageTextCache(() => this.textNow());
 	readonly search = new Search(this);
 	readonly selection = new Selection(this);
 	readonly notes = new Annotations(this);
@@ -2029,9 +2033,10 @@ export class AppController {
 			}
 			case 'pageText': {
 				const p = Number(args[0]);
-				if (!this.text || !this.hash) throw new Error('no document open');
+				const text = this.hash ? this.textNow() : null;
+				if (!text) throw new Error('no document open');
 				if (!Number.isInteger(p) || p < 0 || p >= this.pageCount) throw new Error(`page must be 0 to ${this.pageCount - 1}`);
-				return (await this.text.page(p)).text;
+				return (await text.page(p)).text;
 			}
 		}
 		throw new Error(`unknown function ${method}`);

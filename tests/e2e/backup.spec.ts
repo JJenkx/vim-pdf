@@ -19,6 +19,8 @@ const noSavePicker = () => Object.defineProperty(window, 'showSaveFilePicker', {
 async function start(page: Page) {
 	await page.goto('./');
 	await expect(page.getByRole('heading', { name: 'Vim PDF' })).toBeVisible();
+	// Keys work once the bindings are loaded (the heading shows before that).
+	await page.waitForFunction(() => performance.getEntriesByName('vimpdf:interactive').length > 0);
 }
 
 async function openPaper(page: Page) {
