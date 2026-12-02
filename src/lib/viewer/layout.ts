@@ -5,7 +5,7 @@ import type { PageSize } from '../engine/types';
 
 export interface Position {
 	page: number;
-	/** Horizontal scroll offset in points (left edge of the viewport, from the page's left). */
+	/** Horizontal offset in points of the viewport's centre from the page's centre (Sioyek style). */
 	x: number;
 	/** Points from the top of `page` to the top edge of the viewport. */
 	y: number;
@@ -73,7 +73,7 @@ export function visibleRange(l: Layout, y0: number, y1: number): [number, number
 	return [a, b];
 }
 
-export function positionFromScroll(l: Layout, scrollTop: number, scrollLeft: number): Position {
+export function positionFromScroll(l: Layout, scrollTop: number, scrollLeft: number, viewportWidth: number): Position {
 	let page = pageAt(l, scrollTop);
 	// In the gap below a page: the position belongs to the next page (small negative y),
 	// so "top of page N" is recorded as page N.
@@ -81,15 +81,15 @@ export function positionFromScroll(l: Layout, scrollTop: number, scrollLeft: num
 	return {
 		page,
 		y: (scrollTop - l.tops[page]) / l.zoom,
-		x: (scrollLeft - l.lefts[page]) / l.zoom,
+		x: (scrollLeft + viewportWidth / 2 - (l.lefts[page] + l.widths[page] / 2)) / l.zoom,
 	};
 }
 
-export function scrollFromPosition(l: Layout, p: Position): { top: number; left: number } {
+export function scrollFromPosition(l: Layout, p: Position, viewportWidth: number): { top: number; left: number } {
 	const page = Math.max(0, Math.min(p.page, l.tops.length - 1));
 	return {
 		top: l.tops[page] + p.y * l.zoom,
-		left: l.lefts[page] + p.x * l.zoom,
+		left: l.lefts[page] + l.widths[page] / 2 + p.x * l.zoom - viewportWidth / 2,
 	};
 }
 

@@ -32,13 +32,15 @@ describe('layout', () => {
 		expect(visibleRange(l, 500, 1700)).toEqual([0, 2]);
 	});
 	it('a position in the gap belongs to the next page', () => {
-		expect(positionFromScroll(l, 815, 200)).toEqual({ page: 1, y: -5, x: 0 });
+		expect(positionFromScroll(l, 815, 0, 1000)).toEqual({ page: 1, y: -5, x: 0 });
 	});
 	it('positions survive zoom changes', () => {
-		const pos = positionFromScroll(l, 1000, 250);
+		// Viewport centre 50 px right of the page centre.
+		const pos = positionFromScroll(l, 1000, 50, 1000);
 		expect(pos).toEqual({ page: 1, y: 180, x: 50 });
 		const l2 = computeLayout(sizes, 2, 10, 1000);
-		const back = positionFromScroll(l2, scrollFromPosition(l2, pos).top, scrollFromPosition(l2, pos).left);
+		const s2 = scrollFromPosition(l2, pos, 1000);
+		const back = positionFromScroll(l2, s2.top, s2.left, 1000);
 		expect(back.page).toBe(1);
 		expect(back.y).toBeCloseTo(180);
 		expect(back.x).toBeCloseTo(50);

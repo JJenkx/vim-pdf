@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { AppController } from '../lib/app.svelte';
-	import { COMMANDS } from '../lib/commands/registry';
+	import { COMMANDS, laterLabel } from '../lib/commands/registry';
 	import type { PendingState } from '../lib/keys/engine';
 	import { formatKeys, formatToken } from '../lib/keys/keyspec';
 
@@ -20,13 +20,15 @@
 		label: string;
 		group: boolean;
 		note?: string;
+		later?: boolean;
 	}
 
-	function labelFor(command: string): string {
+	/** Label for a command; null hides the row (an empty recent-document slot). */
+	function labelFor(command: string): string | null {
 		const m = /^open_recent_(\d)$/.exec(command);
 		if (m) {
 			const d = app.recent[Number(m[1]) - 1];
-			return d ? d.title || d.fileName : '(no document)';
+			return d ? d.title || d.fileName : null;
 		}
 		if (command === 'open_last_document') {
 			const d = app.recent[0];
@@ -47,15 +49,29 @@
 				.sort((a, b) => a.key.localeCompare(b.key));
 		}
 		const prefix = pending.keys.map((k) => formatToken(k)).join(' ');
-		return pending.next
-			.map((n) => {
-				const path = prefix ? `${prefix} ${formatToken(n.key)}` : formatToken(n.key);
-				const groupName = GROUPS[pending.keys.concat(n.key).join(' ')] ?? GROUPS[path];
-				if (n.group && !n.binding) return { key: formatToken(n.key), label: groupName ?? `+${n.size} commands`, group: true };
-				const cmds = n.binding!.commands;
-				const label = cmds.length > 1 ? cmds.map(labelFor).join(', then ') : labelFor(cmds[0]);
-				return { key: formatToken(n.key), label: n.group ? `${label} (or more keys)` : label, group: n.group };
-			})
+		const out: Row[] = [];
+		for (const n of pending.next) {
+			const path = prefix ? `${prefix} ${formatToken(n.key)}` : formatToken(n.key);
+			const groupName = GROUPS[pending.keys.concat(n.key).join(' ')] ?? GROUPS[path];
+			if (n.group && !n.binding) {
+				out.push({ key: formatToken(n.key), label: groupName ?? `+${n.size} commands`, group: true });
+				continue;
+			}
+			const cmds = n.binding!.commands;
+			const labels = cmds.map(labelFor);
+			if (labels.some((l) => l === null)) continue;
+			const label = labels.join(', then ');
+			const def = cmds.length === 1 ? COMMANDS[cmds[0]] : undefined;
+			const later = def ? laterLabel(def) : null;
+			out.push({
+				key: formatToken(n.key),
+				label: n.group ? `${label} (or more keys)` : label,
+				group: n.group,
+				note: later ?? undefined,
+				later: !!later,
+			});
+		}
+		return out
 			.sort((a, b) => a.key.localeCompare(b.key, undefined, { sensitivity: 'case' }));
 	});
 
@@ -68,7 +84,7 @@
 	{#if rows.length}
 		<ul>
 			{#each rows as r (r.key)}
-				<li class={{ group: r.group }}>
+				<li class={{ group: r.group, later: r.later }}>
 					<kbd>{r.key}</kbd>
 					<span class="label">{r.label}</span>
 					{#if r.note}<span class="note">{r.note}</span>{/if}
@@ -129,6 +145,11 @@
 	.note {
 		color: var(--muted);
 		font-size: 11px;
+		white-space: nowrap;
+	}
+	.later .label,
+	.later kbd {
+		color: var(--muted);
 	}
 	.hint {
 		margin: 0;

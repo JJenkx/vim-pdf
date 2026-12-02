@@ -196,7 +196,7 @@ export class Viewer {
 
 	get position(): Position {
 		if (!this.layout) return { page: 0, x: 0, y: 0 };
-		return positionFromScroll(this.layout, this.top, this.scroller.scrollLeft);
+		return positionFromScroll(this.layout, this.top, this.scroller.scrollLeft, this.vw);
 	}
 
 	/** The page at the centre of the viewport. */
@@ -207,7 +207,7 @@ export class Viewer {
 
 	goto(p: Position) {
 		if (!this.layout) return;
-		const { top, left } = scrollFromPosition(this.layout, p);
+		const { top, left } = scrollFromPosition(this.layout, p, this.vw);
 		this.setTop(top);
 		this.scroller.scrollLeft = left;
 		this.schedule();
