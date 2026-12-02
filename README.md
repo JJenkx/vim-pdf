@@ -82,7 +82,7 @@ End-to-end options:
 - `CHROMIUM_PATH=/usr/bin/chromium` uses a system Chromium.
 - `WEBKIT=1` adds WebKit.
 - `VITE_BASE=/vim-pdf/` tests a build served from a sub-path, as on GitHub Pages; build with the same variable.
-- `BENCH=1` runs the performance budgets, which fail on Chromium only. Add `BENCH_BASELINE=<dir>` to also fail on a regression of more than 10% against an earlier run's `bench-*.json`.
+- `BENCH=1` runs the performance budgets, which fail on Chromium only. Add `BENCH_BASELINE=<dir>` to also fail on a regression of more than 10% against an earlier run's `bench-*.json` (on the same hardware). `BENCH_REGRESSION=warn` reports regressions without failing; CI uses it, because shared runners vary by more than 10% between runs of the same code.
 - `REAL_BOOKS='/a.pdf|/b.pdf'` opens real files in the browser.
 - `CORPUS=<dir>` runs `npx vitest run tests/corpus`, which opens and renders a random sample of a folder of PDFs (`CORPUS_SAMPLE`, `CORPUS_SEED`). Files are only read.
 

@@ -76,7 +76,9 @@ jobs:
       - run: npx playwright install --with-deps chromium firefox
       - run: npm run fixtures
       - run: npm run build
-      # The last results from main are the baseline: a timing more than 10% slower fails.
+      # The last results from main are the baseline. Timings more than 10% slower are shown
+      # as warnings: shared runners vary more than that between runs of the same code, so
+      # only the budgets fail the build. (Locally, on fixed hardware, regressions fail.)
       - uses: actions/cache/restore@v4
         with:
           path: bench-baseline
@@ -87,6 +89,7 @@ jobs:
         env:
           BENCH: '1'
           BENCH_BASELINE: bench-baseline
+          BENCH_REGRESSION: warn
       - uses: actions/upload-artifact@v4
         if: always()
         with:

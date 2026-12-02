@@ -152,7 +152,7 @@ test('performance budgets', async ({ page, browserName }) => {
 	if (mem) console.log(`  JS heap: ${(mem / 1024 / 1024).toFixed(0)} MB (canvas and GPU memory not included)`);
 
 	// Regressions against a stored baseline (BENCH_BASELINE=<dir holding bench-<browser>.json>,
-	// from an earlier run on the same hardware). A result regresses when it is more than 10%
+	// from an earlier run on the same hardware; BENCH_REGRESSION=warn only reports them). A result regresses when it is more than 10%
 	// slower and more than 3 ms slower: below that, timer and frame jitter dominate.
 	const regressions: string[] = [];
 	const baseFile = process.env.BENCH_BASELINE ? join(process.env.BENCH_BASELINE, `bench-${browserName}.json`) : '';
@@ -164,7 +164,11 @@ test('performance budgets', async ({ page, browserName }) => {
 			const pct = ((r.ms - b.ms) / b.ms) * 100;
 			const regressed = !(r.ms <= b.ms * 1.1 || r.ms - b.ms <= 3);
 			console.log(`  ${regressed ? 'SLOWER' : 'same  '} ${r.name}: ${b.ms} → ${r.ms} ms (${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%)`);
-			if (regressed) regressions.push(`${r.name}: ${b.ms} → ${r.ms} ms`);
+			if (regressed) {
+				regressions.push(`${r.name}: ${b.ms} → ${r.ms} ms`);
+				// A GitHub Actions annotation, shown on the run's summary page.
+				if (process.env.GITHUB_ACTIONS) console.log(`::warning title=Slower on ${browserName}::${r.name}: ${b.ms} → ${r.ms} ms (+${pct.toFixed(0)}%)`);
+			}
 		}
 	} else if (baseFile) console.log(`  no baseline at ${baseFile}`);
 
@@ -172,6 +176,10 @@ test('performance budgets', async ({ page, browserName }) => {
 	if (browserName === 'chromium') {
 		const over = results.filter((r) => !(r.ms <= r.budget));
 		expect(over, 'budgets exceeded on Chromium').toEqual([]);
-		expect(regressions, 'regressions of more than 10% against the baseline').toEqual([]);
+		// BENCH_REGRESSION=warn reports regressions without failing: on shared CI runners the
+		// same code varies by more than 10% between runs, so there only the budgets fail.
+		if (process.env.BENCH_REGRESSION !== 'warn') {
+			expect(regressions, 'regressions of more than 10% against the baseline').toEqual([]);
+		}
 	}
 });
