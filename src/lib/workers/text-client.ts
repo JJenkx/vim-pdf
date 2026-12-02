@@ -1,6 +1,7 @@
 // Main-thread side of the text worker: one worker, separate from the render pool, so
 // extraction and searching never delay rendering.
 import { unpackHits, type Hit } from '../text/doctext';
+import type { LinkInfo } from '../engine/types';
 import type { FromText, LibraryHit, LibraryNoteHit, ToText } from './protocol';
 import { spawnWorker } from './spawn';
 import textWorkerUrl from './text.worker.ts?worker&url';
@@ -97,10 +98,16 @@ export class TextClient {
 		this.send({ t: 'forget', hash });
 	}
 
-	/** Text and character boxes of one page. */
-	async page(page: number): Promise<{ text: string; boxes: Float32Array }> {
+	/** Text, character boxes and links of one page. */
+	async page(page: number): Promise<{ text: string; boxes: Float32Array; links: LinkInfo[] }> {
 		const r = await this.request<'page'>({ t: 'page', id: nextId++, page });
-		return { text: r.text, boxes: r.boxes };
+		return { text: r.text, boxes: r.boxes, links: r.links };
+	}
+
+	/** Matches for each regex pattern (up to `limit` each), over the open document. */
+	async find(patterns: string[], limit = 200): Promise<Hit[][]> {
+		const r = await this.request<'found'>({ t: 'find', id: nextId++, patterns, limit });
+		return r.packed.map(unpackHits);
 	}
 
 	/**

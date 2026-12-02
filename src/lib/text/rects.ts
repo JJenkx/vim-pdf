@@ -1,11 +1,14 @@
 // Geometry over a page's text: character ranges to rectangles (one per line), and
 // points to character indices, for selection, highlights and search matches.
 import type { Rect } from '../viewer/layout';
+import type { LinkInfo } from '../engine/types';
 
 export interface PageChars {
 	text: string;
 	/** x0 y0 x1 y1 per UTF-16 unit, in unrotated page points. */
 	boxes: Float32Array;
+	/** The page's links (rectangles in unrotated page points). */
+	links?: LinkInfo[];
 }
 
 const box = (c: PageChars, i: number): Rect => [c.boxes[i * 4], c.boxes[i * 4 + 1], c.boxes[i * 4 + 2], c.boxes[i * 4 + 3]];

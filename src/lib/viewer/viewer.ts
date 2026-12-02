@@ -193,6 +193,29 @@ export class Viewer {
 		return this.sizes;
 	}
 
+	/** Page sizes before the view's rotation. */
+	get rawPageSizes(): readonly PageSize[] {
+		return this.rawSizes;
+	}
+
+	/** Pages at least partly on screen. */
+	visiblePages(): number[] {
+		const l = this.layout;
+		if (!l || !this.pageCount) return [];
+		const [a, b] = visibleRange(l, this.top, this.top + this.vh);
+		const out: number[] = [];
+		for (let p = a; p <= b; p++) out.push(p);
+		return out;
+	}
+
+	/** Is a page rectangle (unrotated points) at least partly on screen? */
+	onScreen(page: number, r: Rect): boolean {
+		const c = this.clientRect(page, r);
+		if (!c) return false;
+		const b = this.scroller.getBoundingClientRect();
+		return c.right > b.left && c.left < b.right && c.bottom > b.top && c.top < b.bottom;
+	}
+
 	/** Show a document. Sizes come from the worker (or the documents store cache). */
 	load(hash: string, sizes: PageSize[], pos?: Position, zoom?: number) {
 		this.clear();

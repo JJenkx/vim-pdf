@@ -105,8 +105,8 @@ const paper = makePdf({
 		22: ['References', '[3] A. Author. A study of zebras. 2020.'],
 	},
 	links: [
-		{ page: 2, rect: [300, 720, 395, 734], to: 11, y: 740 },
-		{ page: 2, rect: [355, 706, 520, 720], uri: 'https://example.com/paper' },
+		{ page: 2, rect: [300, 728, 395, 742], to: 11, y: 740 },
+		{ page: 2, rect: [355, 714, 520, 728], uri: 'https://example.com/paper' },
 	],
 });
 writeFileSync(out + 'paper.pdf', paper);

@@ -108,6 +108,10 @@ body,
 	--mark: transparent;
 	border-left: 3px solid #9ece6a;
 }
+.vp-marks > .m-fade {
+	--mark: var(--fade, rgb(255 255 255 / 0.55));
+	border-radius: 0;
+}
 .vp-marks > .m-hint {
 	--mark: transparent;
 	overflow: visible;

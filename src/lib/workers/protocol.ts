@@ -59,6 +59,8 @@ export type ToText =
 	/** `near`: send the first match at or after this page at once, then all of them. */
 	| { t: 'search'; id: number; query: string; regex: boolean; from?: number; to?: number; near?: number }
 	| { t: 'cancel'; id: number }
+	/** One-shot regex searches (smart jump targets): matches for each pattern. */
+	| { t: 'find'; id: number; patterns: string[]; limit: number }
 	| { t: 'library'; id: number; query: string }
 	| { t: 'forget'; hash: string };
 
@@ -75,7 +77,8 @@ export type FromText =
 			/** The document couldn't be opened (missing file, wrong password). */
 			failed: boolean;
 	  }
-	| { t: 'page'; id: number; page: number; text: string; boxes: Float32Array }
+	| { t: 'page'; id: number; page: number; text: string; boxes: Float32Array; links: LinkInfo[] }
+	| { t: 'found'; id: number; packed: Int32Array[] }
 	/** Matches as (page, start, end) triples, transferred rather than copied. */
 	| { t: 'hits'; id: number; packed: Int32Array; complete: boolean }
 	| { t: 'library'; id: number; docs: LibraryHit[]; notes: LibraryNoteHit[]; ms: number }

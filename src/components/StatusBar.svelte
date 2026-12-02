@@ -16,6 +16,11 @@
 	{#if typed}<span class="typed">{typed}</span>{/if}
 	{#if modes}<span class="modes">{modes}</span>{/if}
 	{#if app.grid}<span class="modes">grid</span>{/if}
+	{#if app.fastread}<span class="modes">fast read</span>{/if}
+	{#if app.hints.active}
+		<span class="typed" data-testid="hint-mode">{app.hints.title}{app.hints.typed ? `: ${app.hints.typed}` : ''}</span>
+	{/if}
+	{#if app.portalSource}<span class="typed" data-testid="portal-pending">portal from page {app.portalSource.position.page + 1} →</span>{/if}
 	{#if app.search.query && app.panel.kind !== 'search'}
 		<span class="search" data-testid="search-count">/{app.search.query} {app.search.status}</span>
 	{/if}

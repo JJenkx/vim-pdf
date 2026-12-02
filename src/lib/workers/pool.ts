@@ -5,6 +5,13 @@ import { spawnWorker } from './spawn';
 import renderWorkerUrl from './render.worker.ts?worker&url';
 import wasmUrl from 'mupdf-wasm-url?url';
 
+/**
+ * Keys starting with this belong to someone other than the viewer (the overview, the
+ * helper): the viewer's bump and prune leave them alone.
+ */
+export const FOREIGN = '!';
+const foreign = (k: string) => k.startsWith(FOREIGN);
+
 /** Lower runs first. */
 export const enum Prio {
 	Visible = 0,
@@ -175,7 +182,7 @@ export class RenderPool {
 		this.generation++;
 		const kept: Job[] = [];
 		for (const j of this.queue) {
-			if (keep?.(j.key)) {
+			if (foreign(j.key) || keep?.(j.key)) {
 				j.gen = this.generation;
 				kept.push(j);
 			} else {
@@ -185,7 +192,7 @@ export class RenderPool {
 		}
 		this.queue = kept;
 		// Kept jobs already running in a worker stay valid too.
-		for (const slot of this.slots) if (slot.job && keep?.(slot.job.key)) slot.job.gen = this.generation;
+		for (const slot of this.slots) if (slot.job && (foreign(slot.job.key) || keep?.(slot.job.key))) slot.job.gen = this.generation;
 	}
 
 	private dropAll() {
@@ -197,7 +204,7 @@ export class RenderPool {
 	/** Drop queued jobs whose key fails the predicate (pages scrolled past). */
 	prune(keep: (key: string) => boolean) {
 		this.queue = this.queue.filter((j) => {
-			if (keep(j.key)) return true;
+			if (foreign(j.key) || keep(j.key)) return true;
 			this.byKey.delete(j.key);
 			j.resolve(null);
 			return false;

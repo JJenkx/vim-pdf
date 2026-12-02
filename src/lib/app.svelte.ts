@@ -20,6 +20,7 @@ import {
 	type ConfigIssue,
 	type Prefs,
 } from './keys/config';
+import { untrack } from 'svelte';
 import { KeyEngine, leaderToken, type Invocation, type PendingState } from './keys/engine';
 import { formatKeys } from './keys/keyspec';
 import {
@@ -39,9 +40,10 @@ import {
 	type DocRecord,
 	type HighlightRecord,
 	type MarkRecord,
+	type PortalRecord,
 } from './storage/db';
 import { deleteDoc, storageEstimate } from './storage/opfs';
-import type { Position } from './viewer/layout';
+import type { Position, Rect } from './viewer/layout';
 import { DEFAULT_VIEWER_PREFS, Viewer } from './viewer/viewer';
 import { RenderPool } from './workers/pool';
 import { TextClient, type TextProgress } from './workers/text-client';
@@ -49,7 +51,15 @@ import { PageTextCache } from './text/page-cache';
 import { Search, type SearchKind } from './features/search.svelte';
 import { Selection } from './features/selection.svelte';
 import { Annotations } from './features/annotations.svelte';
-import type { PageMark } from './viewer/viewer';
+import type { PageMark, PagePoint } from './viewer/viewer';
+import { Hints, type HintTarget } from './features/hints.svelte';
+import { SmartJump, linkAt, type Target } from './features/smart.svelte';
+import { HelperView, RegionRenderer } from './features/helper';
+import { Portals } from './features/portals.svelte';
+import { noteUserAction, openUrl } from './open-url';
+import { findRefs } from './text/refs';
+import { rangeRects } from './text/rects';
+import type { LinkInfo } from './engine/types';
 import type { FromHash, ToHash } from './workers/protocol';
 import { spawnWorker } from './workers/spawn';
 import hashWorkerUrl from './workers/hash.worker.ts?worker&url';
@@ -142,6 +152,18 @@ export class AppController {
 	/** Mouse selections become highlights at once (toggle_select_highlight). */
 	selectHighlight = $state(false);
 	textProgress: TextProgress | null = $state.raw(null);
+	/** Link rectangles are outlined (toggle_highlight). */
+	linkHighlight = $state(false);
+	/** Fast read: the ends of words fade so their beginnings lead the eye. */
+	fastread = $state(false);
+	/** Where the helper shows: hidden, a pane beside the document, or its own window. */
+	helper: 'off' | 'pane' | 'window' = $state('off');
+	/** The first end of a portal being made (portal pressed once). */
+	portalSource: { hash: string; position: Position; title: string } | null = $state.raw(null);
+	/** The overview's region, drawn by the Overview component. */
+	overviewImage: ImageBitmap | null = $state.raw(null);
+	/** The overview sits in the bottom half (the reference is in the top half). */
+	overviewBottom = $state(false);
 
 	// ---- non-reactive internals
 	viewer: Viewer | null = null;
@@ -157,6 +179,11 @@ export class AppController {
 	readonly search = new Search(this);
 	readonly selection = new Selection(this);
 	readonly notes = new Annotations(this);
+	readonly hints = new Hints(() => this.viewer);
+	readonly smart = new SmartJump(this);
+	readonly portals = new Portals(() => this.viewer);
+	readonly regions = new RegionRenderer(() => ({ pool: this.pool, hash: this.hash }));
+	readonly helperView = new HelperView();
 	engine: KeyEngine;
 	private hashWorker: Worker | null = null;
 	// Plain Map on purpose: pending worker replies are not view state.
@@ -174,6 +201,15 @@ export class AppController {
 	private indexTimer = 0;
 	/** Documents that couldn't be indexed this session (missing, wrong password). */
 	private indexSkip: string[] = [];
+	/** The portal whose destination prev_state will update (edit_portal). */
+	private editingPortal: PortalRecord | null = null;
+	/** Fast-read fades per page (word ends), computed once per page. */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not state
+	private fades = new Map<number, PageMark[]>();
+	private overviewSeq = 0;
+	private helperSeq = 0;
+	/** What the helper shows: kept when the main window moves to a document without portals. */
+	private helperShown: PortalRecord | null = null;
 
 	constructor() {
 		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000, holdPrefixes: true });
@@ -184,6 +220,14 @@ export class AppController {
 			this.search.hide();
 			if (this.selection.active) this.selection.clear();
 			this.notes.select(null);
+			this.closeOverview();
+			if (this.portalSource) {
+				this.portalSource = null;
+				this.flash('Portal cancelled');
+			}
+		};
+		this.helperView.onWindowClosed = () => {
+			if (this.helper === 'window') this.helper = 'off';
 		};
 		this.search.chapterRange = () => this.chapterRange();
 	}
@@ -230,6 +274,7 @@ export class AppController {
 			if (p.done) this.queueBackgroundIndex(1000);
 		};
 		this.chars.onLoad = (p) => this.viewer?.refreshMarks([p]);
+		this.viewer.onScrollSettled = () => this.updateHelper();
 		const sc = this.viewer.scroller;
 		sc.addEventListener('click', (e) => {
 			const v = this.viewer;
@@ -241,10 +286,31 @@ export class AppController {
 				else v.setFocus(pt.page);
 				return;
 			}
-			// A plain click on a highlight selects it (for delete_highlight and retyping).
-			if (!this.selection.active) this.notes.select(this.notes.highlightAt(pt));
+			if (this.overviewImage) this.closeOverview();
+			if (this.selection.active) return;
+			// A plain click follows a link, or selects a highlight (for delete_highlight).
+			const c = this.chars.peek(pt.page);
+			const link = c && linkAt(c, pt);
+			if (link) return this.followLink(link);
+			this.notes.select(this.notes.highlightAt(pt));
+			// Boxes not loaded yet: load them and follow a link if one is there.
+			if (!c) void this.chars.get(pt.page).then((cc) => {
+				const l = linkAt(cc, pt);
+				if (l) this.followLink(l);
+			});
 		});
-		sc.addEventListener('mousedown', (e) => void this.selection.down(e));
+		// Middle click: smart jump; with Shift, overview (Sioyek's mouse bindings).
+		sc.addEventListener('mousedown', (e) => {
+			noteUserAction();
+			if (e.button === 1) e.preventDefault(); // no autoscroll
+		});
+		sc.addEventListener('auxclick', (e) => {
+			if (e.button !== 1) return;
+			e.preventDefault();
+			const pt = this.viewer?.pointAt(e.clientX, e.clientY);
+			if (pt) void this.smartAt(pt, e.shiftKey ? 'overview' : 'jump');
+		});
+		sc.addEventListener('mousedown', (e) => e.button === 0 && void this.selection.down(e));
 		window.addEventListener('mousemove', (e) => void this.selection.move(e));
 		window.addEventListener('mouseup', () => this.selection.up());
 		// The browser's own copy (Ctrl-C with no binding, the menu) copies the selection too.
@@ -256,9 +322,15 @@ export class AppController {
 		host.addEventListener('mousemove', (e) => {
 			const r = this.viewer!.scroller.getBoundingClientRect();
 			this.mouse = { x: e.clientX - r.left, y: e.clientY - r.top };
+			// A pointer over links (only pages whose boxes are loaded; nothing is fetched).
+			const pt = this.viewer!.pointAt(e.clientX, e.clientY);
+			const c = pt && this.chars.peek(pt.page);
+			this.viewer!.scroller.style.cursor = c && pt && linkAt(c, pt) ? 'pointer' : '';
 		});
 		return () => {
 			this.viewer?.destroy();
+			this.regions.terminate();
+			this.helperView.closeWindow();
 			this.pool?.terminate();
 			this.text?.terminate();
 			this.viewer = null;
@@ -343,8 +415,15 @@ export class AppController {
 	readonly keyLatency: number[] = [];
 
 	onKey = (e: KeyboardEvent) => {
+		noteUserAction();
 		if (this.panel.kind !== 'none') {
 			// Panels own the keyboard; their inputs handle Escape themselves.
+			return;
+		}
+		// Keyboard hints take every key while they are shown.
+		if (this.hints.active && this.hints.key(e)) {
+			e.preventDefault();
+			e.stopPropagation();
 			return;
 		}
 		if (this.engine.handle(e)) {
@@ -600,6 +679,90 @@ export class AppController {
 				this.search.step(-n);
 				break;
 
+			case 'open_link':
+				void this.hintLinks();
+				break;
+			case 'keyboard_select':
+				void this.hintSelect();
+				break;
+			case 'keyboard_smart_jump':
+				void this.hintRefs('jump');
+				break;
+			case 'keyboard_overview':
+				void this.hintRefs('overview');
+				break;
+			case 'smart_jump_under_cursor':
+			case 'goto_definition':
+				void this.smartAtCursor('jump');
+				break;
+			case 'overview_under_cursor':
+			case 'overview_definition':
+				void this.smartAtCursor('overview');
+				break;
+			case 'portal_to_definition':
+				void this.smartAtCursor('portal');
+				break;
+			case 'next_preview':
+				if (this.smart.step(n)) void this.renderOverview();
+				else this.flash('No overview open');
+				break;
+			case 'previous_preview':
+				if (this.smart.step(-n)) void this.renderOverview();
+				else this.flash('No overview open');
+				break;
+			case 'goto_overview':
+				this.gotoOverview();
+				break;
+			case 'portal_to_overview': {
+				const t = this.smart.current;
+				if (!t) this.flash('No overview open');
+				else void this.portalTo(t);
+				break;
+			}
+			case 'portal':
+				void this.portalCmd();
+				break;
+			case 'goto_portal':
+				void this.gotoPortal(false);
+				break;
+			case 'edit_portal':
+				void this.gotoPortal(true);
+				break;
+			case 'delete_portal': {
+				const p = this.portals.nearest(v!.position);
+				if (!p) this.flash('No portals in this document');
+				else void this.portals.remove(p).then(() => {
+					this.flash(`Deleted the portal on page ${p.srcPos.page + 1}`);
+					this.updateHelper();
+				});
+				break;
+			}
+			case 'overview_to_portal': {
+				const p = this.portals.nearest(v!.position);
+				if (!p) this.flash('No portals in this document');
+				else {
+					this.overviewBottom = false;
+					this.smart.show('portal', [{ hash: p.dst, page: p.dstPos.page, y: Math.max(0, p.dstPos.y), snippet: '' }]);
+					void this.renderOverview();
+				}
+				break;
+			}
+			case 'toggle_highlight':
+				this.linkHighlight = !this.linkHighlight;
+				v!.refreshMarks();
+				break;
+			case 'toggle_fastread':
+				this.fastread = !this.fastread;
+				v!.refreshMarks();
+				this.flash(`Fast read: ${this.fastread ? 'on' : 'off'}`);
+				break;
+			case 'toggle_one_window':
+				this.setHelper(this.helper === 'off' ? 'pane' : 'off');
+				break;
+			case 'toggle_window_configuration':
+				this.setHelper(this.helper === 'window' ? 'pane' : 'window');
+				break;
+
 			case 'goto_toc':
 				this.openToc();
 				break;
@@ -711,6 +874,15 @@ export class AppController {
 
 	private async historyStep(delta: number, pop: boolean) {
 		if (!this.viewer) return;
+		// After edit_portal, going back sets the portal's destination to where you were.
+		const editing = this.editingPortal;
+		this.editingPortal = null;
+		if (editing && delta < 0) {
+			const upd = { ...editing, dst: this.hash, dstPos: this.viewer.position, dstZoom: this.viewer.zoom };
+			await this.portals.update(upd);
+			if (this.helperShown?.id === upd.id) this.helperShown = upd;
+			this.flash(`Portal destination set to page ${upd.dstPos.page + 1}`);
+		}
 		if (delta < 0 && this.jumpIdx === this.jumps.length) {
 			// Save where we are so next_state can come back.
 			this.jumps.push({ hash: this.hash, position: this.viewer.position });
@@ -942,7 +1114,14 @@ export class AppController {
 
 	/** Everything drawn over a page. */
 	private marksFor(page: number): PageMark[] {
-		return [...this.notes.marks(page), ...this.search.marks(page), ...this.selection.marks(page)];
+		const out = [...this.notes.marks(page), ...this.portals.marks(page)];
+		if (this.linkHighlight || this.fastread) {
+			const c = this.chars.peekOrLoad(page);
+			if (c && this.linkHighlight) for (const l of c.links ?? []) out.push({ r: l.rect, cls: 'm-link' });
+			if (c && this.fastread) out.push(...this.fadesFor(page));
+		}
+		out.push(...this.search.marks(page), ...this.selection.marks(page), ...this.hints.marks(page));
+		return out;
 	}
 
 	/** Selection host: a mouse selection finished. */
@@ -957,6 +1136,297 @@ export class AppController {
 		this.selection.clear();
 		if (h) this.flash(`Highlighted (${type}): ${clip(h.text, 60)}`);
 		else this.flash('Nothing to highlight here (no text under the selection)');
+	}
+
+	// ================================================================ links, smart jump, overview
+
+	/** Follow a link: a page in this document, or a web or mail address in a new tab. */
+	private followLink(l: LinkInfo) {
+		if (l.page >= 0) {
+			if (l.y == null) this.jump(() => this.viewer!.gotoPage(l.page));
+			else this.gotoTarget({ hash: this.hash, page: l.page, y: l.y, snippet: '' });
+			return;
+		}
+		if (!l.uri) return;
+		const r = openUrl(l.uri);
+		if (r === 'opened') this.flash(`Opened ${clip(l.uri, 80)} in a new tab`);
+		else if (r === 'not-allowed') this.flash(`Not opened (only web and mail links are): ${clip(l.uri, 80)}`);
+		else this.flash('Press the key again to open the link');
+	}
+
+	/** Points between the top of the screen and a target placed by a jump. */
+	private get targetMargin() {
+		const v = this.viewer;
+		return v ? (v.scroller.clientHeight * 0.15) / v.zoom : 60;
+	}
+
+	/** Jump to a target (recorded in the history), opening its document when needed. */
+	private gotoTarget(t: Target) {
+		const v = this.viewer;
+		if (!v) return;
+		const position = { page: t.page, x: t.hash === this.hash ? v.position.x : 0, y: t.y - this.targetMargin };
+		if (t.hash !== this.hash) {
+			this.recordJump();
+			void this.openHash(t.hash, { position, fromHistory: true });
+		} else this.jump(() => v.goto(position));
+	}
+
+	private applySmart(res: { what: string; targets: Target[] } | null, mode: 'jump' | 'overview' | 'portal') {
+		if (!res) return this.flash('No reference here');
+		const [first] = res.targets;
+		if (!first) {
+			const tp = this.textProgress;
+			const reading = tp && !tp.done ? ` yet: ${tp.known} of ${tp.total} pages read so far` : '';
+			return this.flash(`Can’t find where ${res.what} points${reading}`);
+		}
+		if (mode === 'jump') {
+			this.gotoTarget(first);
+			const more = res.targets.length > 1 ? ` (1 of ${res.targets.length}; an overview shows the others)` : '';
+			this.flash(`${res.what}: page ${first.page + 1}${more}`);
+		} else if (mode === 'overview') {
+			this.smart.show(res.what, res.targets);
+			void this.renderOverview();
+		} else void this.portalTo(first);
+	}
+
+	/** Place the overview in the half of the screen away from a reference. */
+	private placeOverview(page: number, r: Rect) {
+		const c = this.viewer?.clientRect(page, r);
+		const b = this.viewer?.scroller.getBoundingClientRect();
+		this.overviewBottom = !!c && !!b && (c.top + c.bottom) / 2 < (b.top + b.bottom) / 2;
+	}
+
+	private async smartAt(pt: PagePoint, mode: 'jump' | 'overview' | 'portal') {
+		this.placeOverview(pt.page, [pt.x, pt.y, pt.x, pt.y]);
+		this.applySmart(await this.smart.resolveAt(pt), mode);
+	}
+
+	/** The reference under the mouse, or at the start of the selection. */
+	private async smartAtCursor(mode: 'jump' | 'overview' | 'portal') {
+		const v = this.viewer!;
+		const sel = this.selection.spans()[0];
+		if (sel) {
+			const r = this.selection.marks(sel.page)[0]?.r;
+			if (r) this.placeOverview(sel.page, r);
+			return this.applySmart(await this.smart.resolveIndex(sel.page, sel.start), mode);
+		}
+		if (this.mouse.x >= 0) {
+			const r = v.scroller.getBoundingClientRect();
+			const pt = v.pointAt(r.left + this.mouse.x, r.top + this.mouse.y);
+			if (pt) return this.smartAt(pt, mode);
+		}
+		this.flash(`Point at a reference with the mouse, or use hints (${this.keysFor('keyboard_smart_jump') || 'keyboard_smart_jump'})`);
+	}
+
+	/** Sizes and password for rendering a region of a document. */
+	private async regionDoc(hash: string) {
+		if (hash === this.hash && this.viewer) return { hash, sizes: [...this.viewer.rawPageSizes] };
+		const rec = await getDoc(hash);
+		return rec?.sizes ? { hash, password: rec.password, sizes: rec.sizes } : null;
+	}
+
+	private async renderOverview() {
+		const t = this.smart.current;
+		const v = this.viewer;
+		if (!t || !v) return;
+		const my = ++this.overviewSeq;
+		const doc = await this.regionDoc(t.hash);
+		if (!doc || my !== this.overviewSeq) return;
+		const sc = v.scroller;
+		const w = Math.max(200, Math.min(sc.clientWidth - 32, (doc.sizes[t.page]?.w ?? 600) * v.zoom));
+		const h = Math.round(sc.clientHeight * 0.42);
+		const bmp = await this.regions.render(doc, t.page, t.y, w, h);
+		if (my !== this.overviewSeq || !this.smart.overview) return bmp?.close();
+		this.overviewImage?.close();
+		this.overviewImage = bmp;
+	}
+
+	closeOverview() {
+		this.overviewSeq++;
+		this.smart.close();
+		this.overviewImage?.close();
+		this.overviewImage = null;
+	}
+
+	gotoOverview() {
+		const t = this.smart.current;
+		if (!t) return this.flash('No overview open');
+		this.closeOverview();
+		this.gotoTarget(t);
+	}
+
+	// ================================================================ keyboard hints
+
+	/** The visible pages with their text and links. */
+	private async visibleChars() {
+		const pages = this.viewer?.visiblePages() ?? [];
+		const cs = await Promise.all(pages.map((p) => this.chars.get(p)));
+		return pages.map((page, i) => ({ page, c: cs[i] }));
+	}
+
+	private async hintLinks() {
+		const v = this.viewer!;
+		const targets: HintTarget<LinkInfo>[] = [];
+		for (const { page, c } of await this.visibleChars())
+			for (const l of c.links ?? []) if (v.onScreen(page, l.rect)) targets.push({ page, r: l.rect, data: l });
+		if (!this.hints.start('open link', targets, (t) => this.followLink(t.data))) this.flash('No links on screen');
+	}
+
+	private async hintSelect() {
+		const v = this.viewer!;
+		const words: HintTarget<{ page: number; start: number; end: number }>[] = [];
+		const lengths: Record<number, number> = {};
+		for (const { page, c } of await this.visibleChars()) {
+			lengths[page] = c.text.length;
+			for (const m of c.text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}_'’-]*/gu)) {
+				const r = rangeRects(c, m.index, m.index + m[0].length)[0];
+				if (r && v.onScreen(page, r)) words.push({ page, r, data: { page, start: m.index, end: m.index + m[0].length } });
+			}
+		}
+		if (!words.length) return this.flash('No text on screen');
+		this.hints.start('select from', words, (a) => {
+			this.hints.start('select to', words, (b) => {
+				const [s, e] = a.data.page < b.data.page || (a.data.page === b.data.page && a.data.start <= b.data.start) ? [a.data, b.data] : [b.data, a.data];
+				const spans = [];
+				for (let p = s.page; p <= e.page; p++)
+					spans.push({ page: p, start: p === s.page ? s.start : 0, end: p === e.page ? e.end : (lengths[p] ?? 0) });
+				void this.selection.select(spans).then(() => this.flash(`Selected ${this.selection.text.length} characters`));
+			});
+		});
+	}
+
+	/** Hints over references and internal links, for smart jump or overview. */
+	private async hintRefs(mode: 'jump' | 'overview') {
+		const v = this.viewer!;
+		type Data = { page: number; index: number; link?: LinkInfo };
+		const targets: HintTarget<Data>[] = [];
+		const overlaps = (a: number[], b: number[]) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+		for (const { page, c } of await this.visibleChars()) {
+			for (const l of c.links ?? []) if (l.page >= 0 && v.onScreen(page, l.rect)) targets.push({ page, r: l.rect, data: { page, index: -1, link: l } });
+			for (const ref of findRefs(c.text)) {
+				const r = rangeRects(c, ref.start, ref.end)[0];
+				if (!r || !v.onScreen(page, r) || targets.some((t) => t.page === page && overlaps(t.r, r))) continue;
+				targets.push({ page, r, data: { page, index: ref.start } });
+			}
+		}
+		const ok = this.hints.start(mode === 'jump' ? 'smart jump' : 'overview', targets, (t) => {
+			const d = t.data;
+			this.placeOverview(t.page, t.r);
+			if (d.link) {
+				const l = d.link;
+				this.applySmart({ what: 'link', targets: [{ hash: this.hash, page: l.page, y: l.y ?? 0, snippet: '' }] }, mode);
+			} else void this.smart.resolveIndex(d.page, d.index).then((res) => this.applySmart(res, mode));
+		});
+		if (!ok) this.flash('No references or links on screen');
+	}
+
+	/** Fast read: fade the ends of words (computed once per page). */
+	private fadesFor(page: number): PageMark[] {
+		let f = this.fades.get(page);
+		if (f) return f;
+		const c = this.chars.peek(page);
+		if (!c) return [];
+		f = [];
+		for (const m of c.text.matchAll(/\p{L}{2,}/gu)) {
+			const len = m[0].length;
+			const keep = len <= 3 ? 1 : Math.ceil(len * 0.4);
+			for (const r of rangeRects(c, m.index + keep, m.index + len)) f.push({ r, cls: 'm-fade' });
+		}
+		this.fades.set(page, f);
+		if (this.fades.size > 64) this.fades.delete(this.fades.keys().next().value!);
+		return f;
+	}
+
+	// ================================================================ portals and the helper
+
+	private async portalCmd() {
+		const v = this.viewer!;
+		if (!this.portalSource) {
+			this.portalSource = { hash: this.hash, position: v.position, title: this.title };
+			this.flash(`Portal from page ${v.position.page + 1}: go to the destination and press ${this.keysFor('portal') || 'portal'} again`, 8000);
+			return;
+		}
+		const src = this.portalSource;
+		this.portalSource = null;
+		await this.createPortal(src.hash, src.position, this.hash, v.position, v.zoom);
+	}
+
+	private async portalTo(t: Target) {
+		const v = this.viewer!;
+		await this.createPortal(this.hash, v.position, t.hash, { page: t.page, x: 0, y: t.y - this.targetMargin }, v.zoom);
+	}
+
+	private async createPortal(src: string, srcPos: Position, dst: string, dstPos: Position, dstZoom: number) {
+		const p = await this.portals.add({ src, srcPos, dst, dstPos, dstZoom });
+		const where = src === dst ? '' : ' (another document)';
+		const tip = this.helper === 'off' ? `; ${this.keysFor('toggle_one_window') || this.keysFor('toggle_window_configuration') || 'toggle_one_window'} shows it` : '';
+		this.flash(`Portal from page ${srcPos.page + 1} to page ${dstPos.page + 1}${where}${tip}`, 5000);
+		if (src === this.hash) {
+			this.helperShown = p;
+			this.updateHelper(true);
+		}
+	}
+
+	private async gotoPortal(edit: boolean) {
+		const v = this.viewer!;
+		const p = this.portals.nearest(v.position);
+		if (!p) return this.flash('No portals in this document');
+		this.recordJump();
+		if (p.dst !== this.hash) await this.openHash(p.dst, { position: p.dstPos, fromHistory: true });
+		else v.goto(p.dstPos);
+		if (edit) {
+			this.editingPortal = p;
+			this.flash(`Editing the portal: move to its new destination, then press ${this.keysFor('prev_state') || 'prev_state'}`, 8000);
+		}
+	}
+
+	private setHelper(mode: 'off' | 'pane' | 'window') {
+		if (mode === 'window') {
+			if (!this.helperView.popOut()) return this.flash('The browser blocked the helper window: allow pop-ups for this site');
+			this.helper = 'window';
+			this.helperKey = '';
+			this.updateHelper(true);
+			return;
+		}
+		if (this.helper === 'window') this.helperView.closeWindow();
+		this.helper = mode;
+	}
+
+	/** The helper pane mounted (App.svelte). */
+	mountHelper(el: HTMLElement) {
+		return untrack(() => {
+			const off = this.helperView.mountPane(el);
+			this.helperKey = '';
+			requestAnimationFrame(() => this.updateHelper(true));
+			return off;
+		});
+	}
+
+	private helperKey = '';
+
+	/** Show the destination of the portal nearest the current position. */
+	updateHelper(force = false) {
+		if (this.helper === 'off' || !this.viewer) return;
+		const near = this.hash ? this.portals.nearest(this.viewer.position) : null;
+		if (near) this.helperShown = near;
+		void this.drawHelper(force);
+	}
+
+	private async drawHelper(force: boolean) {
+		const p = this.helperShown;
+		const { w, h } = this.helperView.size();
+		const key = p ? `${p.id}|${p.dst}|${p.dstPos.page}|${p.dstPos.y}|${w}|${h}` : `none|${w}`;
+		if (!force && key === this.helperKey) return;
+		this.helperKey = key;
+		const my = ++this.helperSeq;
+		if (!p) return this.helperView.show(null, `No portal here. Press ${this.keysFor('portal') || 'portal'}, go to the destination, press it again.`);
+		const doc = await this.regionDoc(p.dst);
+		if (my !== this.helperSeq) return;
+		if (!doc) return this.helperView.show(null, 'The destination is no longer in the library');
+		const bmp = await this.regions.render(doc, p.dstPos.page, Math.max(0, p.dstPos.y), w, h, 0);
+		if (my !== this.helperSeq) return bmp?.close();
+		const other = p.dst !== this.hash ? `${titleLookup(this.docs)(p.dst) ?? 'another document'} · ` : '';
+		this.helperView.show(bmp, `${other}page ${p.dstPos.page + 1} (portal from page ${p.srcPos.page + 1})`);
 	}
 
 	// ================================================================ highlights and bookmarks
@@ -1308,6 +1778,10 @@ export class AppController {
 			this.textProgress = null;
 			this.selection.clear();
 			this.notes.reset();
+			this.hints.cancel();
+			this.closeOverview();
+			this.fades.clear();
+			this.editingPortal = null;
 		}
 		this.hash = hash;
 		this.title = info.title || info.fileName;
@@ -1321,6 +1795,8 @@ export class AppController {
 		this.docs = await listDocs();
 		this.marks = await listMarks(hash);
 		await this.notes.load(hash);
+		await this.portals.load(hash);
+		this.updateHelper();
 		this.loading = false;
 		this.message = '';
 		if (res.info?.broken.length) {
@@ -1354,6 +1830,10 @@ export class AppController {
 		this.textProgress = null;
 		this.selection.clear();
 		this.notes.reset();
+		this.portals.reset();
+		this.hints.cancel();
+		this.closeOverview();
+		this.fades.clear();
 		this.viewer?.clear();
 		this.hash = '';
 		this.title = '';

@@ -339,13 +339,26 @@ async function handle(m: ToText) {
 			const c = cur;
 			if (!c || !(await ensureEngine(c))) return post({ t: 'error', id: m.id, message: 'no document' });
 			const { text, boxes } = engine!.text(m.page);
-			return post({ t: 'page', id: m.id, page: m.page, text, boxes }, [boxes.buffer]);
+			const links = engine!.links(m.page);
+			return post({ t: 'page', id: m.id, page: m.page, text, boxes, links }, [boxes.buffer]);
 		}
 		case 'search': {
 			const c = cur;
 			if (!c) return post({ t: 'error', id: m.id, message: 'no document' });
 			// Unextracted pages go first, so the search completes as soon as possible.
 			return runSearch(m, c.todo.length > 0 || c.loading);
+		}
+		case 'find': {
+			const c = cur;
+			if (!c) return post({ t: 'error', id: m.id, message: 'no document' });
+			const packed = m.patterns.map((p) => {
+				try {
+					return packHits(c.doc.search(p, { regex: true, limit: m.limit }));
+				} catch {
+					return new Int32Array(0);
+				}
+			});
+			return post({ t: 'found', id: m.id, packed }, packed.map((p) => p.buffer));
 		}
 		case 'cancel':
 			if (cur?.search?.id === m.id) cur.search = null;
