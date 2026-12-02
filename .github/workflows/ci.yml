@@ -79,6 +79,7 @@ jobs:
       # The last results from main are the baseline. Timings more than 10% slower are shown
       # as warnings: shared runners vary more than that between runs of the same code, so
       # only the budgets fail the build. (Locally, on fixed hardware, regressions fail.)
+      # Each browser runs three times and the best result per measurement counts.
       - uses: actions/cache/restore@v4
         with:
           path: bench-baseline
@@ -90,6 +91,7 @@ jobs:
           BENCH: '1'
           BENCH_BASELINE: bench-baseline
           BENCH_REGRESSION: warn
+          BENCH_RUNS: '3'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

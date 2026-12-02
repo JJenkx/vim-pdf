@@ -12,6 +12,9 @@ export default defineConfig({
 	fullyParallel: false,
 	workers: 1,
 	reporter: [['list']],
+	// BENCH_RUNS=N repeats each test N times; the benchmark judges the best run of each
+	// measurement (see tests/e2e/bench.spec.ts).
+	repeatEach: Number(process.env.BENCH_RUNS ?? 1),
 	webServer: {
 		command: 'npx vite preview --port 4173 --strictPort',
 		url: `http://localhost:4173${base}`,
