@@ -63,6 +63,7 @@
 	ondrop={onDrop}
 	onpaste={onPaste}
 	onblur={() => app.saveNow()}
+	onpagehide={() => app.saveNow()}
 />
 <svelte:document onvisibilitychange={() => document.visibilityState === 'hidden' && app.saveNow()} />
 

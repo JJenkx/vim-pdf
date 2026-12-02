@@ -204,7 +204,7 @@ test('reopens the last document at its position after a reload', async ({ page }
 	await open(page, 'paper.pdf');
 	await keys(page, ['1', '3', 'g', 'g']);
 	await expect(status(page)).toHaveText(/^13 \//);
-	await page.waitForTimeout(1200);
+	// Reload at once: the position must survive even when the page closes right after a jump.
 	await page.reload();
 	await expect(status(page)).toHaveText(/^13 \/ 24/);
 	await expectPainted(page);

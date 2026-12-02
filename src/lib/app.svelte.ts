@@ -82,6 +82,16 @@ interface JumpState {
 	position: Position;
 }
 
+const POS_KEY = 'vim-pdf-pos:';
+
+/** A document's last position; zoom is null when a fit mode (width, height) was active. */
+interface SavedPosition {
+	position: Position;
+	zoom: number | null;
+}
+
+const toPatch = (s: SavedPosition) => ({ position: s.position, zoom: s.zoom ?? undefined });
+
 export class AppController {
 	// ---- small reactive view state
 	page = $state(0);
@@ -171,6 +181,7 @@ export class AppController {
 		performance.mark('vimpdf:interactive');
 		this.dark = this.prefs.default_dark_mode;
 		this.statusbar = this.prefs.should_show_status_bar;
+		await this.applyPendingPositions();
 		this.docs = await listDocs();
 		if (this.docs.length) this.requestPersistence();
 		if (this.docs.length) localStorage.setItem('vim-pdf-used', '1');
@@ -864,7 +875,34 @@ export class AppController {
 		this.saveTimer = 0;
 		if (!this.hash || !this.viewer || !this.viewer.pageCount) return;
 		this.lastSave = Date.now();
-		void updateDoc(this.hash, { position: this.viewer.position, zoom: this.viewer.fit === 'none' ? this.viewer.zoom : undefined });
+		const hash = this.hash;
+		const saved: SavedPosition = { position: this.viewer.position, zoom: this.viewer.fit === 'none' ? this.viewer.zoom : null };
+		// The IndexedDB write is asynchronous and is lost if the page closes first (a reload
+		// right after a jump). This small synchronous copy survives that; it is applied at the
+		// next start, and removed once the database has the same position.
+		const key = POS_KEY + hash;
+		const text = JSON.stringify(saved);
+		try {
+			localStorage.setItem(key, text);
+		} catch {
+			/* storage full or disabled: the database write still runs */
+		}
+		void updateDoc(hash, toPatch(saved)).then(() => {
+			if (localStorage.getItem(key) === text) localStorage.removeItem(key);
+		});
+	}
+
+	/** Positions saved just before the page closed, whose database write may not have landed. */
+	private async applyPendingPositions() {
+		for (const key of Object.keys(localStorage)) {
+			if (!key.startsWith(POS_KEY)) continue;
+			try {
+				await updateDoc(key.slice(POS_KEY.length), toPatch(JSON.parse(localStorage.getItem(key)!) as SavedPosition));
+			} catch {
+				/* malformed entry: drop it */
+			}
+			localStorage.removeItem(key);
+		}
 	}
 
 	// ================================================================ misc
