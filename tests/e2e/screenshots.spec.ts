@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 const fx = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url));
+// Opt-in: SHOTS=/some/dir saves a screenshot of each UI state for visual review.
 const dir = process.env.SHOTS!;
+test.skip(!dir, 'set SHOTS=<dir> to capture screenshots');
 test('screenshots', async ({ page, browserName }) => {
 	const shot = (n: string) => page.screenshot({ path: `${dir}/${browserName}-${n}.png` });
 	await page.goto('/');

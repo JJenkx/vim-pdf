@@ -114,6 +114,8 @@ export class AppController {
 	pool: RenderPool | null = null;
 	engine: KeyEngine;
 	private hashWorker: Worker | null = null;
+	// Plain Map on purpose: pending worker replies are not view state.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
 	private hashCalls = new Map<number, (m: FromHash) => void>();
 	private nextHashId = 1;
 	private msgTimer = 0;
@@ -560,6 +562,7 @@ export class AppController {
 
 	private chapter(delta: number) {
 		const cur = this.viewer!.currentPage;
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporary, not state
 		const pages = [...new Set(this.outline.filter((o) => o.page >= 0).map((o) => o.page))].sort((a, b) => a - b);
 		if (!pages.length) return this.flash('No chapters');
 		let target: number | undefined;

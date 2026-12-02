@@ -120,7 +120,7 @@ export class KeyEngine {
 			(target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 		if (typing) return false;
 		if (e.isComposing) return false;
-		let tok = tokenFromEvent(e);
+		const tok = tokenFromEvent(e);
 		if (tok === null) return false;
 		return this.feed(tok);
 	}

@@ -37,11 +37,6 @@ async function open(page: Page, name: string, wait = true) {
 
 const status = (page: Page) => page.getByTestId('page');
 
-async function pageNumber(page: Page): Promise<number> {
-	const t = (await status(page).textContent()) ?? '';
-	return Number(t.split('/')[0].trim());
-}
-
 /** Wait for rendering to settle and check the visible page canvas has PDF pixels on it. */
 async function expectPainted(page: Page) {
 	await expect
