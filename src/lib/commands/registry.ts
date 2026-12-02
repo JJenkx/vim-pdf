@@ -103,7 +103,7 @@ export const COMMANDS: Record<string, CommandDef> = {
 	chapter_search: C('Search in this chapter'),
 	next_item: C('Next search result'),
 	previous_item: C('Previous search result'),
-	library_search: C('Search every stored PDF', { later: 3 }),
+	library_search: C('Search every stored PDF (words, highlights, bookmarks)'),
 	toggle_grid: C('Toggle the tiled grid view'),
 	grid_left: C('Grid: previous page'),
 	grid_right: C('Grid: next page'),

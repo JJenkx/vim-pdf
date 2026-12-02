@@ -11,6 +11,8 @@ import type { TextClient } from '../workers/text-client';
 export interface SearchHost {
 	viewer: Viewer | null;
 	text: TextClient | null;
+	/** Typing pauses background rendering, like scrolling does. */
+	pool: { touch(): void } | null;
 	chars: PageTextCache;
 	recordJump(): void;
 	flash(msg: string, ms?: number): void;
@@ -70,6 +72,7 @@ export class Search {
 		this.handle?.cancel();
 		this.handle = null;
 		this.query = query;
+		this.host.pool?.touch();
 		this.hidden = false;
 		this.error = '';
 		this.setHits([]);
@@ -83,7 +86,7 @@ export class Search {
 		this.complete = false;
 		this.t0 = performance.now();
 		const range = this.kind === 'chapter' && this.scope ? { from: this.scope[0], to: this.scope[1] } : {};
-		const h = text.search(query, { regex: this.kind === 'regex', ...range }, (hits, complete) => {
+		const h = text.search(query, { regex: this.kind === 'regex', ...range, near: this.originPage }, (hits, complete) => {
 			if (this.handle !== h) return;
 			const cur = this.index >= 0 ? this.hits[this.index] : null;
 			this.setHits(hits);
@@ -173,12 +176,14 @@ export class Search {
 	}
 
 	private async show() {
-		const i = this.index;
-		const h = this.hits[i];
+		const h = this.hits[this.index];
 		const v = this.host.viewer;
 		if (!h || !v) return;
 		const chars = await this.host.chars.get(h.page);
-		if (this.index !== i || this.hits[i] !== h) return;
+		// The list may have been replaced meanwhile (the rest of the matches arrived):
+		// still the same match if it is at the same place.
+		const now = this.hits[this.index];
+		if (!now || now.page !== h.page || now.start !== h.start) return;
 		const r = rangeRects(chars, h.start, h.end)[0];
 		if (r) v.reveal(h.page, r);
 		else v.gotoPage(h.page);

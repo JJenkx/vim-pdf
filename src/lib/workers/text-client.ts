@@ -1,6 +1,6 @@
 // Main-thread side of the text worker: one worker, separate from the render pool, so
 // extraction and searching never delay rendering.
-import type { Hit } from '../text/doctext';
+import { unpackHits, type Hit } from '../text/doctext';
 import type { FromText, LibraryHit, LibraryNoteHit, ToText } from './protocol';
 import { spawnWorker } from './spawn';
 import textWorkerUrl from './text.worker.ts?worker&url';
@@ -12,21 +12,28 @@ export interface TextProgress {
 	total: number;
 	done: boolean;
 	textless: number;
+	background: boolean;
+	failed: boolean;
 }
 
 let nextId = 1;
 
 export class TextClient {
-	private w: Worker;
+	private worker: Worker | null = null;
 	private pending = new Map<number, (m: FromText) => void>();
 	private searches = new Map<number, (hits: Hit[], complete: boolean) => void>();
 	onProgress?: (p: TextProgress) => void;
 
-	constructor() {
-		this.w = spawnWorker(textWorkerUrl, 'text');
-		this.w.onmessage = (ev: MessageEvent<FromText>) => this.receive(ev.data);
-		this.w.onerror = (e) => console.error('text worker error', e.message);
-		this.send({ t: 'init', wasmUrl: new URL(wasmUrl, document.baseURI).href });
+	/** The worker starts on first use, so it doesn't compete with the first render. */
+	private get w(): Worker {
+		if (!this.worker) {
+			const w = spawnWorker(textWorkerUrl, 'text');
+			w.onmessage = (ev: MessageEvent<FromText>) => this.receive(ev.data);
+			w.onerror = (e) => console.error('text worker error', e.message);
+			w.postMessage({ t: 'init', wasmUrl: new URL(wasmUrl, document.baseURI).href } satisfies ToText);
+			this.worker = w;
+		}
+		return this.worker;
 	}
 
 	private send(m: ToText, transfer: Transferable[] = []) {
@@ -40,7 +47,7 @@ export class TextClient {
 			const cb = this.searches.get(m.id);
 			if (cb) {
 				if (m.complete) this.searches.delete(m.id);
-				cb(m.hits, m.complete);
+				cb(unpackHits(m.packed), m.complete);
 			}
 			return;
 		}
@@ -76,8 +83,14 @@ export class TextClient {
 		this.send({ t: 'close' });
 	}
 
+	/** Index another document while the open one has nothing left to read. */
+	background(hash: string, pageCount: number, password?: string) {
+		this.send({ t: 'background', hash, pageCount, start: 0, password });
+	}
+
 	terminate() {
-		this.w.terminate();
+		this.worker?.terminate();
+		this.worker = null;
 	}
 
 	forget(hash: string) {
@@ -97,7 +110,7 @@ export class TextClient {
 	 */
 	search(
 		query: string,
-		opts: { regex: boolean; from?: number; to?: number },
+		opts: { regex: boolean; from?: number; to?: number; near?: number },
 		onHits: (hits: Hit[], complete: boolean) => void,
 	): { cancel: () => void; error: Promise<string | null> } {
 		const id = nextId++;

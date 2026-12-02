@@ -6,6 +6,7 @@
 import type { PageSize } from '../engine/types';
 import { Prio, type RenderPool } from '../workers/pool';
 import { BitmapCache } from './bitmap-cache';
+import type { Box } from './margins';
 import {
 	computeLayout,
 	fitHeightZoom,
@@ -143,6 +144,8 @@ export class Viewer {
 	private settleT0 = 0;
 	onChange?: (s: ViewerSnapshot) => void;
 	onScrollSettled?: () => void;
+	/** Once per load(), when the first page is sharp. */
+	onFirstSharp?: () => void;
 	/** Overlays for a page: search matches, highlights, selection, hints. */
 	marksFor?: (page: number) => PageMark[];
 	/** A short label in the page's corner (match counts in the grid). */
@@ -305,9 +308,13 @@ export class Viewer {
 
 	// ---------------------------------------------------------------- grid
 
-	/** Turn the grid on or off. Off returns to one column at fit width, at the focused page. */
-	setGrid(on: boolean) {
-		if (!this.layout || on === this.grid) return;
+	/**
+	 * Turn the grid on or off. On keeps the zoom if two pages already fit (else uses the
+	 * grid_columns pref, or `cols` when given). Off returns to one column at fit width, at
+	 * the focused page.
+	 */
+	setGrid(on: boolean, cols?: number) {
+		if (!this.layout || (on === this.grid && !cols)) return;
 		clearTimeout(this.zoomTimer);
 		if (this.gesture) this.commitZoom();
 		const page = this.currentPage;
@@ -315,7 +322,8 @@ export class Viewer {
 		this.focus = page;
 		if (on) {
 			const fits = gridColumns(this.sizes, this.zoom, this.prefs.gap, this.vw);
-			if (fits < 2) this.zoom = gridZoom(this.sizes, this.prefs.gridColumns, this.prefs.gap, this.vw);
+			if (cols) this.zoom = gridZoom(this.sizes, Math.max(2, cols), this.prefs.gap, this.vw);
+			else if (fits < 2) this.zoom = gridZoom(this.sizes, this.prefs.gridColumns, this.prefs.gap, this.vw);
 			this.fit = 'none';
 		} else {
 			this.fit = 'width';
@@ -737,6 +745,19 @@ export class Viewer {
 		this.onChange?.(this.snapshot());
 	}
 
+	/** Visible pages, and how many show an image (any tier). For benchmarks and tests. */
+	visiblePainted(): { visible: number; painted: number } {
+		const l = this.layout;
+		if (!l) return { visible: 0, painted: 0 };
+		const [va, vb] = visibleRange(l, this.top, this.top + this.vh);
+		let painted = 0;
+		for (let p = va; p <= vb; p++) {
+			const s = this.slots.get(p);
+			if (s && (s.baseQuality > 0 || s.tiles.size > 0)) painted++;
+		}
+		return { visible: vb - va + 1, painted };
+	}
+
 	/** True when visible pages show previews by design (small grid cells). */
 	private get previewOnly() {
 		return this.zoom <= this.prefs.previewScale * 1.05;
@@ -804,6 +825,7 @@ export class Viewer {
 		if (!this.stats.firstSharpMs && this.loadT0 && s.baseQuality === 2) {
 			this.stats.firstSharpMs = performance.now() - this.loadT0;
 			performance.mark('vimpdf:first-sharp');
+			this.onFirstSharp?.();
 		}
 		if (this.settleT0) {
 			const [va, vb] = visibleRange(this.layout, this.top, this.top + this.vh);
@@ -848,13 +870,14 @@ export class Viewer {
 		const token = ++this.reqSeq;
 		this.inflight.set(key, token);
 		const hash = this.hash;
-		void this.pool.render(key, hash, { page: p, rotation: this.rotation, ...r }, prio, dist, isPreview(key)).then((b) => {
+		void this.pool.render(key, hash, { page: p, rotation: this.rotation, ...r }, prio, dist, isPreview(key)).then((res) => {
 			if (this.inflight.get(key) === token) this.inflight.delete(key);
-			if (!b) return;
+			if (!res) return;
+			const b = res.bitmap;
 			if (hash !== this.hash) return b.close();
 			if (isPreview(key)) {
 				this.previews.set(key, b);
-				this.measureMargins(p, b);
+				this.setMargins(p, res.box);
 			} else {
 				this.cache.set(key, b, (k) => this.isOnScreen(k));
 			}
@@ -935,36 +958,18 @@ export class Viewer {
 		for (let p = 0; p < this.pageCount; p++) this.requestPreview(p, Prio.Background, Math.abs(p - cur));
 	}
 
-	/** Content box from a preview, in points: used by the smart fit and smart left/right. */
-	private measureMargins(p: number, b: ImageBitmap) {
-		const c = new OffscreenCanvas(b.width, b.height);
-		const ctx = c.getContext('2d', { willReadFrequently: true })!;
-		ctx.drawImage(b, 0, 0);
-		const d = ctx.getImageData(0, 0, b.width, b.height).data;
-		let x0 = b.width;
-		let y0 = b.height;
-		let x1 = -1;
-		let y1 = -1;
-		for (let y = 0; y < b.height; y++) {
-			for (let x = 0; x < b.width; x++) {
-				const i = (y * b.width + x) * 4;
-				if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) {
-					if (x < x0) x0 = x;
-					if (x > x1) x1 = x;
-					if (y < y0) y0 = y;
-					if (y > y1) y1 = y;
-				}
-			}
-		}
-		if (x1 < 0) return this.margins.set(p, null);
+	/** Content box from a preview (measured by the worker), in points: for the smart fit commands. */
+	private setMargins(p: number, box: Box | null | undefined) {
+		if (box === undefined) return;
+		if (!box) return this.margins.set(p, null);
 		const k = this.prefs.previewScale * this.dpr;
 		const pad = 4; // points
 		const s = this.sizes[p];
 		this.margins.set(p, [
-			Math.max(0, x0 / k - pad),
-			Math.max(0, y0 / k - pad),
-			Math.min(s.w, (x1 + 1) / k + pad),
-			Math.min(s.h, (y1 + 1) / k + pad),
+			Math.max(0, box[0] / k - pad),
+			Math.max(0, box[1] / k - pad),
+			Math.min(s.w, box[2] / k + pad),
+			Math.min(s.h, box[3] / k + pad),
 		]);
 	}
 

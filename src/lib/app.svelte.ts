@@ -9,6 +9,7 @@ import { COMMANDS, laterLabel } from './commands/registry';
 import type { OutlineEntry } from './engine/types';
 import { fuzzyFilter } from './fuzzy';
 import { titleLookup } from './util';
+import { normalize, tokenize } from './text/normalize';
 import {
 	DEFAULT_PREFS,
 	defaultPrefsText,
@@ -72,6 +73,12 @@ export type Panel =
 			extra?: (q: string) => PickItem[];
 			onPick: (item: PickItem) => void;
 			selected?: number;
+			/** Called as the query changes (results computed elsewhere, e.g. library search). */
+			onQuery?: (q: string) => void;
+			/** Items are already the results: don't filter them again. */
+			remote?: boolean;
+			/** A line under the list. */
+			note?: string;
 	  }
 	| {
 			kind: 'prompt';
@@ -141,7 +148,12 @@ export class AppController {
 	pool: RenderPool | null = null;
 	text: TextClient | null = null;
 	/** Character boxes of recently used pages (selection, highlights, matches). */
-	readonly chars = new PageTextCache(() => this.text);
+	readonly chars = new PageTextCache(() => {
+		// A page's text is wanted (a selection, a match): start text work now if it was
+		// waiting for the first sharp page.
+		this.textGo?.();
+		return this.text;
+	});
 	readonly search = new Search(this);
 	readonly selection = new Selection(this);
 	readonly notes = new Annotations(this);
@@ -159,6 +171,9 @@ export class AppController {
 	private jumpIdx = 0;
 	private fileInput: HTMLInputElement | null = null;
 	private mouse = { x: -1, y: -1 };
+	private indexTimer = 0;
+	/** Documents that couldn't be indexed this session (missing, wrong password). */
+	private indexSkip: string[] = [];
 
 	constructor() {
 		this.engine = new KeyEngine([], { leader: 'space', sequenceTimeout: 1000, holdPrefixes: true });
@@ -205,7 +220,14 @@ export class AppController {
 		};
 		this.text = new TextClient();
 		this.text.onProgress = (p) => {
-			if (p.hash === this.hash) this.textProgress = p;
+			if (p.background) {
+				if (p.failed) this.indexSkip.push(p.hash);
+				this.queueBackgroundIndex(300);
+				return;
+			}
+			if (p.hash !== this.hash) return;
+			this.textProgress = p;
+			if (p.done) this.queueBackgroundIndex(1000);
 		};
 		this.chars.onLoad = (p) => this.viewer?.refreshMarks([p]);
 		const sc = this.viewer.scroller;
@@ -381,7 +403,7 @@ export class AppController {
 		if (!def) return this.flash(`Unknown command: ${name}`);
 		const later = laterLabel(def);
 		if (later) return this.flash(`${name}: ${later}`);
-		const needsDoc = !['command', 'open_document', 'open_prev_doc', 'open_last_document', 'keys_user', 'prefs_user', 'keys', 'prefs', 'toggle_dark_mode', 'toggle_custom_color', 'toggle_statusbar', 'toggle_scrollbar', 'toggle_fullscreen'].includes(name) && !name.startsWith('open_recent_');
+		const needsDoc = !['command', 'open_document', 'open_prev_doc', 'open_last_document', 'keys_user', 'prefs_user', 'keys', 'prefs', 'toggle_dark_mode', 'toggle_custom_color', 'toggle_statusbar', 'toggle_scrollbar', 'toggle_fullscreen', 'library_search', 'goto_highlight_g', 'goto_bookmark_g'].includes(name) && !name.startsWith('open_recent_');
 		if (needsDoc && (!v || !this.hash)) return this.flash('No document open. Press Space o to open a file.');
 		const lineDy = 36 * this.prefs.vertical_move_amount * (v?.zoom ?? 1);
 		const lineDx = 36 * this.prefs.horizontal_move_amount * (v?.zoom ?? 1);
@@ -523,6 +545,9 @@ export class AppController {
 				break;
 			case 'next_item':
 				this.search.step(n);
+				break;
+			case 'library_search':
+				void this.openLibrarySearch();
 				break;
 			case 'copy':
 				void this.copyCmd();
@@ -760,6 +785,140 @@ export class AppController {
 		}
 		if (target === undefined) return this.flash(delta > 0 ? 'Last chapter' : 'First chapter');
 		this.jump(() => this.viewer!.gotoPage(target));
+	}
+
+	// ================================================================ library index
+
+	private textTimer = 0;
+	private textGo: (() => void) | null = null;
+	/** The document the text worker has open. */
+	private textHash = '';
+
+	/**
+	 * Start reading the document's text once its first page is sharp (or after 1.5 s):
+	 * the text worker would otherwise compete with the first render.
+	 */
+	private openText(hash: string, pageCount: number, start: number, password?: string) {
+		clearTimeout(this.textTimer);
+		const v = this.viewer!;
+		let done = false;
+		const go = () => {
+			if (done) return;
+			done = true;
+			clearTimeout(this.textTimer);
+			v.onFirstSharp = undefined;
+			this.textGo = null;
+			if (this.hash !== hash || !this.text) return;
+			// Already open in the text worker (the same document opened again): keep going.
+			if (this.textHash === hash) return;
+			this.textHash = hash;
+			this.text.open(hash, pageCount, start, password);
+		};
+		if (v.stats.firstSharpMs) return go();
+		v.onFirstSharp = go;
+		this.textGo = go;
+		this.textTimer = window.setTimeout(go, 1500);
+	}
+
+	/** Read the next library document's text in the background, for library search. */
+	private queueBackgroundIndex(delay: number) {
+		clearTimeout(this.indexTimer);
+		this.indexTimer = window.setTimeout(() => void this.backgroundIndexNext(), delay);
+	}
+
+	private async backgroundIndexNext() {
+		if (!this.text) return;
+		const docs = await listDocs();
+		this.docs = docs;
+		const next = docs.find((d) => !d.textDone && d.pageCount > 0 && d.hash !== this.hash && !this.indexSkip.includes(d.hash));
+		if (next) this.text.background(next.hash, next.pageCount, next.password);
+	}
+
+	/** Leader s: words in every stored PDF, plus highlight and bookmark text. */
+	private async openLibrarySearch() {
+		this.docs = await listDocs();
+		if (!this.docs.length) return this.flash('The library is empty');
+		const pending = this.docs.filter((d) => !d.textDone).length;
+		const baseNote =
+			pending > 0
+				? `${pending} of ${this.docs.length} documents are still being read; their results may be incomplete.`
+				: `${this.docs.length} documents`;
+		let seq = 0;
+		let lastTerms: string[] = [];
+		const titleOf = titleLookup(this.docs);
+		const panel: Extract<Panel, { kind: 'picker' }> = {
+			kind: 'picker',
+			title: 'Search the library',
+			placeholder: 'Words to find in every stored PDF',
+			items: [],
+			remote: true,
+			note: baseNote,
+			onQuery: (q) => {
+				const my = ++seq;
+				lastTerms = tokenize(normalize(q).lower);
+				if (!lastTerms.length || !this.text) {
+					this.panel = { ...(this.panel as typeof panel), items: [], note: baseNote };
+					return;
+				}
+				void this.text.library(q).then((r) => {
+					if (my !== seq || this.panel.kind !== 'picker' || this.panel.onQuery !== panel.onQuery) return;
+					const items: PickItem[] = [
+						...r.docs.map((d) => ({
+							id: `doc:${d.hash}:${d.pages[0]}`,
+							label: titleOf(d.hash) ?? d.hash.slice(0, 12),
+							detail: `page${d.count > 1 ? 's' : ''} ${d.pages
+								.slice(0, 8)
+								.map((p) => p + 1)
+								.join(', ')}${d.count > 8 ? ', …' : ''}`,
+							hint: `${d.count} page${d.count > 1 ? 's' : ''}`,
+						})),
+						...r.notes.map((n) => ({
+							id: `${n.kind === 'highlight' ? 'hl' : 'bm'}:${n.id}`,
+							label: n.text,
+							detail: `${n.kind} · ${titleOf(n.hash) ?? ''}`,
+							hint: String(n.page + 1),
+						})),
+					];
+					this.panel = {
+						...(this.panel as typeof panel),
+						items,
+						note: `${r.docs.length} document${r.docs.length === 1 ? '' : 's'} · ${Math.round(r.ms)} ms${pending ? ` · ${baseNote}` : ''}`,
+					};
+				}, (e: unknown) => {
+					if (my !== seq || this.panel.kind !== 'picker' || this.panel.onQuery !== panel.onQuery) return;
+					this.panel = { ...(this.panel as typeof panel), items: [], note: `Search failed: ${e instanceof Error ? e.message : String(e)}` };
+				});
+			},
+			onPick: (it) => {
+				this.closePanel();
+				const [kind, id, page] = it.id.split(':');
+				if (kind === 'doc') void this.openAtMatch(id, Number(page), lastTerms);
+				else if (kind === 'hl')
+					void listHighlights().then((all) => {
+						const h = all.find((x) => String(x.id) === id);
+						if (h) void this.gotoHighlight(h);
+					});
+				else
+					void listBookmarks().then((all) => {
+						const b = all.find((x) => String(x.id) === id);
+						if (!b) return;
+						if (b.hash !== this.hash) void this.openHash(b.hash, { position: b.position });
+						else this.jump(() => this.viewer!.goto(b.position));
+					});
+			},
+		};
+		this.panel = panel;
+	}
+
+	/** Open a library search result: the document at the page, with the words highlighted. */
+	private async openAtMatch(hash: string, page: number, terms: string[]) {
+		const position = { page, x: 0, y: 0 };
+		if (hash !== this.hash) await this.openHash(hash, { position });
+		else this.jump(() => this.viewer!.goto(position));
+		if (hash !== this.hash || !terms.length) return;
+		this.search.begin('regex');
+		this.search.run(terms.join('|'));
+		this.search.commit();
 	}
 
 	// ================================================================ search and overlays
@@ -1004,6 +1163,7 @@ export class AppController {
 				// Records first, so nothing (a quick Space b, a final position save) can still see them.
 				this.docs = this.docs.filter((x) => x.hash !== hash);
 				this.text?.forget(hash);
+				if (this.textHash === hash) this.textHash = '';
 				await deleteDocData(hash);
 				if (hash === this.hash) this.closeDocument(false);
 				await deleteDoc(hash);
@@ -1039,6 +1199,7 @@ export class AppController {
 	filterItems(q: string): PickItem[] {
 		if (this.panel.kind !== 'picker') return [];
 		const p = this.panel;
+		if (p.remote) return p.items;
 		const extra = p.extra?.(q) ?? [];
 		return [...extra, ...fuzzyFilter(p.items, q, (i) => `${i.label} ${i.detail ?? ''}`)];
 	}
@@ -1140,18 +1301,22 @@ export class AppController {
 		info = { ...info, lastOpened: Date.now() };
 		await putDoc(info);
 		if (this.hash && this.hash !== hash) this.pool.close(this.hash);
-		this.chars.clear();
-		this.search.clear();
-		this.textProgress = null;
-		this.selection.clear();
-		this.notes.reset();
+		const same = hash === this.hash;
+		if (!same) {
+			this.chars.clear();
+			this.search.clear();
+			this.textProgress = null;
+			this.selection.clear();
+			this.notes.reset();
+		}
 		this.hash = hash;
 		this.title = info.title || info.fileName;
 		this.outline = info.outline ?? [];
 		document.title = `${this.title} — Vim PDF`;
 		const pos = opts.position ?? (opts.keepPosition && this.viewer ? this.viewer.position : info.position);
 		this.viewer.load(hash, info.sizes!, pos, opts.keepPosition ? this.viewer.zoom : info.zoom);
-		this.text?.open(hash, info.pageCount, pos?.page ?? 0, password);
+		// The same document again (reload, a library result in it): its text work goes on.
+		this.openText(hash, info.pageCount, pos?.page ?? 0, password);
 		this.pageCount = info.pageCount;
 		this.docs = await listDocs();
 		this.marks = await listMarks(hash);
@@ -1183,6 +1348,7 @@ export class AppController {
 		if (save) this.saveNow();
 		this.pool?.close(this.hash);
 		this.text?.close();
+		this.textHash = '';
 		this.chars.clear();
 		this.search.clear();
 		this.textProgress = null;

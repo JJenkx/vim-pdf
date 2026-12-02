@@ -1,5 +1,6 @@
 import type { DocInfo, RenderRequest } from '../engine/types';
 import type { FromRender, ToRender } from './protocol';
+import type { Box } from '../viewer/margins';
 import { spawnWorker } from './spawn';
 import renderWorkerUrl from './render.worker.ts?worker&url';
 import wasmUrl from 'mupdf-wasm-url?url';
@@ -22,7 +23,13 @@ interface Job {
 	gen: number;
 	/** Cache the result in OPFS (previews), and serve it from there when present. */
 	persist: boolean;
-	resolve: (b: ImageBitmap | null) => void;
+	resolve: (r: Rendered | null) => void;
+}
+
+export interface Rendered {
+	bitmap: ImageBitmap;
+	/** Content box in pixels (previews only; null for a blank page). */
+	box?: Box | null;
 }
 
 interface Slot {
@@ -125,7 +132,7 @@ export class RenderPool {
 	}
 
 	/** Queue a render. Callers must not submit a key that is already queued; use reprioritize. */
-	render(key: string, hash: string, req: RenderRequest, prio: number, dist = 0, persist = false): Promise<ImageBitmap | null> {
+	render(key: string, hash: string, req: RenderRequest, prio: number, dist = 0, persist = false): Promise<Rendered | null> {
 		return new Promise((resolve) => {
 			const old = this.byKey.get(key);
 			if (old) {
@@ -242,7 +249,7 @@ export class RenderPool {
 					slot.job = null;
 					if (m.t === 'rendered') {
 						this.onStats?.(m.ms);
-						if (j.gen === this.generation) j.resolve(m.bitmap);
+						if (j.gen === this.generation) j.resolve({ bitmap: m.bitmap, box: m.box });
 						else {
 							m.bitmap.close();
 							j.resolve(null);

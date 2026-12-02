@@ -153,3 +153,44 @@ test('grid cells show match counts', async ({ page }) => {
 	await expect(page.locator('.status')).not.toContainText('grid');
 	await expect(status(page)).toHaveText('2 / 24');
 });
+
+test('library search: words across documents, background indexing, opening a result', async ({ page }) => {
+	await openPaper(page);
+	await textDone(page);
+	// The second document is opened, then left before its text is read; the paper is
+	// opened again, and the second one is indexed in the background.
+	await page.locator('input.file-input').setInputFiles(fixture('second.pdf'));
+	await expect(status(page)).toHaveText(/\/ 6$/);
+	await page.keyboard.press('Space');
+	await page.keyboard.press('Space');
+	await expect(status(page)).toHaveText(/\/ 24$/);
+	await page.waitForFunction(
+		async () => {
+			const docs = await (window as any).vimPdf.docs;
+			return docs.length === 2 && docs.every((d: any) => d.textDone);
+		},
+		null,
+		{ timeout: 30_000, polling: 500 },
+	);
+
+	await page.keyboard.press('Space');
+	await page.keyboard.press('s');
+	const picker = page.getByRole('dialog', { name: 'Search the library' });
+	await expect(picker).toBeVisible();
+	await expect(picker.getByRole('option')).toHaveCount(0);
+	// Words on the same page, in both documents.
+	await page.keyboard.type('quick fox');
+	await expect(picker.getByRole('option')).toHaveCount(2);
+	await expect(page.getByTestId('picker-note')).toContainText('2 documents');
+	await page.keyboard.press('Control+a');
+	// A prefix while typing: "zeb" finds zebra and zebras, in the paper only.
+	await page.keyboard.type('zeb');
+	await expect(picker.getByRole('option')).toHaveCount(1);
+	await expect(picker.getByRole('option')).toContainText('Fixture Paper');
+	await expect(picker.getByRole('option')).toContainText('pages 12, 18, 23');
+	await page.keyboard.type('ra crossing');
+	await expect(picker.getByRole('option')).toContainText('page 12');
+	await page.keyboard.press('Enter');
+	await expect(status(page)).toHaveText('12 / 24');
+	await expect(page.locator('.vp-page[data-page="12"] .vp-marks .m-hit')).toHaveCount(2);
+});

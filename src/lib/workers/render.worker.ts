@@ -5,6 +5,7 @@ import { loadMupdf, MupdfEngine } from '../engine/mupdf-adapter';
 import type { FromRender, ToRender } from './protocol';
 import { readDocSource, readPreview, writePreview } from '../storage/opfs';
 import { STREAM_THRESHOLD } from '../engine/types';
+import { contentBox } from '../viewer/margins';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -59,7 +60,11 @@ async function handle(m: ToRender) {
 				if (cached) {
 					try {
 						const bitmap = await createImageBitmap(cached);
-						post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0 }, [bitmap]);
+						// Measure the content box here, off the main thread.
+						const probe = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true })!;
+						probe.drawImage(bitmap, 0, 0);
+						const box = contentBox(probe.getImageData(0, 0, bitmap.width, bitmap.height).data, bitmap.width, bitmap.height);
+						post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0, box }, [bitmap]);
 						return;
 					} catch {
 						/* corrupt cache entry: render again */
@@ -76,9 +81,10 @@ async function handle(m: ToRender) {
 			// the existence check, encoding and write all finish after the reply.
 			const encoded = m.preview ? canvas.convertToBlob({ type: 'image/webp', quality: 0.8 }) : null;
 			encoded?.catch(() => {});
+			const box = m.preview ? contentBox(pixels, width, height) : undefined;
 			const bitmap = canvas.transferToImageBitmap();
 			if (encoded) void writePreview(m.hash, page, rotation, scale, () => encoded).catch(() => {});
-			post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0 }, [bitmap]);
+			post({ t: 'rendered', id: m.id, bitmap, ms: performance.now() - t0, box }, [bitmap]);
 			return;
 		}
 		case 'links': {

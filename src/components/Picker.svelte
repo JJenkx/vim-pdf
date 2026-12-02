@@ -9,8 +9,11 @@
 	let selected = $state(initial);
 	const items: PickItem[] = $derived(app.filterItems(query));
 
+	const note = $derived(app.panel.kind === 'picker' ? (app.panel.note ?? '') : '');
+
 	function onInput() {
 		selected = 0;
+		if (app.panel.kind === 'picker') app.panel.onQuery?.(query);
 	}
 
 	function move(d: number) {
@@ -81,9 +84,10 @@
 					{#if it.hint}<span class="hint">{it.hint}</span>{/if}
 				</li>
 			{:else}
-				<li class="empty">No matches</li>
+				<li class="empty">{app.panel.kind === 'picker' && app.panel.remote && !query.trim() ? 'Type to search' : 'No matches'}</li>
 			{/each}
 		</ul>
+		{#if note}<div class="note" data-testid="picker-note">{note}</div>{/if}
 	</div>
 </div>
 
@@ -166,5 +170,11 @@
 	.empty {
 		color: var(--muted);
 		cursor: default;
+	}
+	.note {
+		padding: 0.35rem 0.75rem;
+		border-top: 1px solid var(--border);
+		color: var(--muted);
+		font-size: 12px;
 	}
 </style>

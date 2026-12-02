@@ -196,10 +196,9 @@ export async function putTexts(records: TextRecord[]) {
 	await tx.done;
 }
 
-/** Replace a document's index records. */
-export async function putIndex(hash: string, records: IndexRecord[]) {
+/** Add index records (one transaction; callers batch large sets). */
+export async function putIndexRecords(records: IndexRecord[]) {
 	const tx = (await db()).transaction('index', 'readwrite');
-	await tx.store.delete(IDBKeyRange.bound([hash, ''], [hash, '\uffff']));
 	for (const r of records) void tx.store.put(r);
 	await tx.done;
 }

@@ -144,6 +144,103 @@ test('performance budgets', async ({ page, browserName }, testInfo) => {
 	add('App start from cache to interactive', start.interactive, 300);
 	add('App start to last document page visible (sharp)', start.sharp, 500);
 
+	// In-document search on the 1,000-page book, once its text is read: time to the first match.
+	await page.evaluate((h) => (window as any).vimPdf.openHash(h), await page.evaluate(() => (window as any).vimPdf.docs.find((d: any) => d.fileName === 'book-1000.pdf').hash));
+	await expect(page.getByTestId('page')).toHaveText(/\/ 1000$/);
+	await page.waitForFunction(() => (window as any).vimPdf.textProgress?.done === true, null, { timeout: 120_000 });
+	const searchMs: number[] = [];
+	for (const q of ['lazy dog', 'line 17 of page 640.', 'brown fox jumps over']) {
+		searchMs.push(
+			await page.evaluate(
+				(query) =>
+					new Promise<number>((resolve) => {
+						const app = (window as any).vimPdf;
+						performance.clearMeasures('vimpdf:search-first');
+						app.search.begin('plain');
+						app.search.run(query);
+						const poll = () => {
+							const m = performance.getEntriesByName('vimpdf:search-first').at(-1);
+							if (m) {
+								app.search.clear();
+								resolve(m.duration);
+							} else setTimeout(poll, 2);
+						};
+						poll();
+					}),
+				q,
+			),
+		);
+	}
+	add('In-document search, first result (1,000 pages, max of 3)', Math.max(...searchMs), 50);
+
+	// Grid of 50+ pages from cached previews: Leader g at 10 columns, until every visible
+	// cell shows its page.
+	await page.evaluate(() => (window as any).vimPdf.viewer.gotoPage(20));
+	await page.waitForFunction(
+		() => {
+			const v = (window as any).vimPdf.viewer;
+			let n = 0;
+			for (let p = 0; p < 120; p++) if (v.previews.has(`${v.hash}|p|${p}|0`)) n++;
+			return n >= 110;
+		},
+		null,
+		{ timeout: 60_000, polling: 200 },
+	);
+	const grid = await page.evaluate(
+		() =>
+			new Promise<{ ms: number; visible: number }>((resolve) => {
+				const v = (window as any).vimPdf.viewer;
+				const t0 = performance.now();
+				v.setGrid(true, 10);
+				const check = () => {
+					const s = v.visiblePainted();
+					if (s.painted === s.visible) resolve({ ms: performance.now() - t0, visible: s.visible });
+					else requestAnimationFrame(check);
+				};
+				requestAnimationFrame(check);
+			}),
+	);
+	expect(grid.visible, 'grid shows at least 50 pages').toBeGreaterThanOrEqual(50);
+	add(`Zoom out to a grid of ${grid.visible} pages, all visible (previews cached)`, grid.ms, 300);
+	await page.evaluate(() => (window as any).vimPdf.viewer.setGrid(false));
+
+	// Library search across 500 documents: index records written straight into IndexedDB
+	// (each document has the query words on 120 of 300 pages, plus filler terms).
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve, reject) => {
+				const req = indexedDB.open('vim-pdf');
+				req.onerror = () => reject(req.error);
+				req.onsuccess = () => {
+					const db = req.result;
+					const tx = db.transaction(['documents', 'index'], 'readwrite');
+					const docs = tx.objectStore('documents');
+					const index = tx.objectStore('index');
+					const pages = Uint32Array.from({ length: 120 }, (_, i) => i * 2 + 1);
+					const words = ['quick', 'quickly', 'quicker', 'estimation', 'estimate', 'brown', 'fox', 'lazy', 'dog'];
+					for (let d = 0; d < 500; d++) {
+						const hash = `bench${String(d).padStart(59, '0')}`;
+						docs.put({ hash, title: `Bench document ${d}`, fileName: `bench-${d}.pdf`, pageCount: 300, size: 1, added: 0, lastOpened: d, textDone: true });
+						for (const term of words) index.put({ hash, term, pages });
+						for (let k = 0; k < 40; k++) index.put({ hash, term: `filler${d % 50}x${k}`, pages: pages.subarray(0, 10) });
+					}
+					tx.oncomplete = () => resolve();
+					tx.onerror = () => reject(tx.error);
+				};
+			}),
+	);
+	const libMs: number[] = [];
+	for (const q of ['quick', 'quick estimation fox', 'brown dog']) {
+		libMs.push(
+			await page.evaluate(async (query) => {
+				const t0 = performance.now();
+				await (window as any).vimPdf.text.library(query);
+				return performance.now() - t0;
+			}, q),
+		);
+	}
+	add('Library search across 500 documents (max of 3)', Math.max(...libMs), 200);
+
 	const mem = await page.evaluate(() => (performance as any).memory?.usedJSHeapSize ?? null);
 
 	// With BENCH_RUNS=N every repetition records its run; the last one judges the best

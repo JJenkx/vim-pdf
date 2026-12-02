@@ -16,9 +16,19 @@ export interface Normalized {
 }
 
 const HYPHENS = new Set(['-', '‐', '‑']);
-const isSpace = (c: string) => /\s/.test(c);
-const isLetter = (c: string) => /\p{L}/u.test(c);
-const isLowerLetter = (c: string) => /\p{Ll}/u.test(c);
+// ASCII fast paths: most text is ASCII, and a regex test per character is slow.
+const isSpace = (c: string) => {
+	const k = c.charCodeAt(0);
+	return k < 128 ? k === 32 || (k >= 9 && k <= 13) : /\s/.test(c);
+};
+const isLetter = (c: string) => {
+	const k = c.charCodeAt(0);
+	return k < 128 ? (k >= 65 && k <= 90) || (k >= 97 && k <= 122) : /\p{L}/u.test(c);
+};
+const isLowerLetter = (c: string) => {
+	const k = c.charCodeAt(0);
+	return k < 128 ? k >= 97 && k <= 122 : /\p{Ll}/u.test(c);
+};
 
 export function normalize(raw: string): Normalized {
 	const out: string[] = [];
@@ -52,7 +62,7 @@ export function normalize(raw: string): Normalized {
 			}
 			continue;
 		}
-		const n = ch.normalize('NFKC');
+		const n = code < 128 ? ch : ch.normalize('NFKC');
 		for (let k = 0; k < n.length; k++) {
 			out.push(n[k]);
 			map.push(start);

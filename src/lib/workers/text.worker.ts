@@ -3,9 +3,11 @@
 // priority), stores it in IndexedDB, builds the document's library-index records, and
 // answers searches. Character boxes aren't stored; they are extracted again on request
 // (a few milliseconds a page) for selection and match highlighting.
+// When the open document is done, it reads other library documents in the background
+// (one at a time, with a second engine) so library search covers them too.
 import { loadMupdf, MupdfEngine } from '../engine/mupdf-adapter';
 import { STREAM_THRESHOLD } from '../engine/types';
-import { DocText, SearchError } from '../text/doctext';
+import { DocText, packHits, SearchError, type Hit } from '../text/doctext';
 import { normalize, tokenize } from '../text/normalize';
 import { readDocSource } from '../storage/opfs';
 import {
@@ -15,7 +17,7 @@ import {
 	listDocs,
 	listHighlights,
 	lookupTerm,
-	putIndex,
+	putIndexRecords,
 	putTexts,
 	updateDoc,
 	type IndexRecord,
@@ -27,8 +29,11 @@ declare const self: DedicatedWorkerGlobalScope;
 
 let ready: Promise<void> | null = null;
 let engine: MupdfEngine | null = null;
+let bgEngine: MupdfEngine | null = null;
 
 interface Current {
+	/** The open document (searches, page requests) or one indexed in the background. */
+	background: boolean;
 	hash: string;
 	password?: string;
 	doc: DocText;
@@ -39,8 +44,14 @@ interface Current {
 	unsaved: TextRecord[];
 	/** The search to re-run as more pages arrive. */
 	search: Extract<ToText, { t: 'search' }> | null;
+	/** Stored pages are still being loaded from IndexedDB. */
+	loading: boolean;
 }
 let cur: Current | null = null;
+let bg: Current | null = null;
+
+const engineFor = (c: Current) => (c.background ? bgEngine! : engine!);
+const live = (c: Current) => (c.background ? bg === c : cur === c);
 
 function post(m: FromText, transfer: Transferable[] = []) {
 	self.postMessage(m, transfer);
@@ -51,8 +62,8 @@ function ensureEngine(c: Current): Promise<boolean> {
 	c.opening ??= (async () => {
 		await ready;
 		const src = await readDocSource(c.hash, STREAM_THRESHOLD);
-		if (!src || cur !== c) return false;
-		return engine!.open(src, c.password).ok;
+		if (!src || !live(c)) return false;
+		return engineFor(c).open(src, c.password).ok;
 	})();
 	return c.opening;
 }
@@ -61,13 +72,27 @@ function isTextless(text: string) {
 	return text.replace(/\s/g, '').length < 20;
 }
 
-function progress(c: Current) {
-	post({ t: 'progress', hash: c.hash, known: c.doc.known, total: c.doc.pageCount, done: c.todo.length === 0, textless: c.textless });
+function progress(c: Current, failed = false) {
+	post({
+		t: 'progress',
+		hash: c.hash,
+		known: c.doc.known,
+		total: c.doc.pageCount,
+		done: c.todo.length === 0,
+		textless: c.textless,
+		background: c.background,
+		failed,
+	});
 }
 
-async function open(m: Extract<ToText, { t: 'open' }>) {
-	close();
+async function open(m: Extract<ToText, { t: 'open' | 'background' }>) {
+	const background = m.t === 'background';
+	if (background) closeBackground();
+	else close();
+	// The open document is never also read in the background.
+	if (!background && bg?.hash === m.hash) closeBackground();
 	const c: Current = {
+		background,
 		hash: m.hash,
 		password: m.password,
 		doc: new DocText(m.pageCount),
@@ -76,26 +101,44 @@ async function open(m: Extract<ToText, { t: 'open' }>) {
 		opening: null,
 		unsaved: [],
 		search: null,
+		loading: true,
 	};
-	cur = c;
-	for (const r of await getTexts(m.hash)) {
+	if (background) bg = c;
+	else cur = c;
+	const stored = await getTexts(m.hash);
+	for (let i = 0; i < stored.length; i++) {
+		// Normalizing is ~0.1 ms a page: let searches and page requests in between chunks.
+		if (i % 100 === 99) {
+			await new Promise((r) => setTimeout(r, 0));
+			if (!live(c)) return;
+		}
+		const r = stored[i];
 		if (r.page < m.pageCount) {
 			c.doc.set(r.page, r.text);
 			if (isTextless(r.text)) c.textless++;
 		}
 	}
-	if (cur !== c) return;
+	if (!live(c)) return;
+	c.loading = false;
 	// Outward from the reading position: start, start+1, start-1, start+2, ...
 	for (let d = 0; d < m.pageCount * 2; d++) {
 		const p = m.start + (d % 2 ? (d + 1) >> 1 : -(d >> 1));
 		if (p >= 0 && p < m.pageCount && !c.doc.has(p) && !c.todo.includes(p)) c.todo.push(p);
 		if (c.todo.length + c.doc.known >= m.pageCount) break;
 	}
-	progress(c);
+	if (!background) progress(c);
+	// A search that arrived while loading covered only part of the text.
+	if (c.search) runSearch(c.search, c.todo.length > 0);
 	if (c.todo.length) schedule();
 	else {
 		const rec = await getDoc(c.hash);
-		if (rec && !rec.textDone) await finish(c);
+		// Not awaited: building the index yields between chunks, and requests (searches)
+		// must not queue behind it.
+		if (rec && !rec.textDone) void finish(c);
+		else if (background) {
+			progress(c);
+			closeBackground();
+		}
 	}
 }
 
@@ -103,6 +146,12 @@ function close() {
 	if (cur?.unsaved.length) void putTexts(cur.unsaved);
 	cur = null;
 	engine?.close();
+}
+
+function closeBackground() {
+	if (bg?.unsaved.length) void putTexts(bg.unsaved);
+	bg = null;
+	bgEngine?.close();
 }
 
 // One page per task, so page, search and library requests are answered in between.
@@ -120,15 +169,21 @@ function schedule() {
 
 let lastFlush = 0;
 async function step() {
-	const c = cur;
-	if (!c || !c.todo.length) return;
+	// The open document first; the background one only when it is finished.
+	const c = cur?.todo.length ? cur : bg?.todo.length ? bg : null;
+	if (!c) return;
 	if (!(await ensureEngine(c))) {
 		c.todo = [];
+		if (c.background) {
+			progress(c, true);
+			closeBackground();
+		}
+		schedule();
 		return;
 	}
-	if (cur !== c) return;
+	if (!live(c)) return schedule();
 	const page = c.todo.shift()!;
-	const text = engine!.text(page).text;
+	const text = engineFor(c).text(page).text;
 	c.doc.set(page, text);
 	if (isTextless(text)) c.textless++;
 	c.unsaved.push({ hash: c.hash, page, text });
@@ -139,17 +194,38 @@ async function step() {
 		const batch = c.unsaved;
 		c.unsaved = [];
 		await putTexts(batch);
-		progress(c);
+		// A background document reports once, when it is finished.
+		if (!c.background) progress(c);
 		if (c.search) runSearch(c.search, !last);
 	}
 	if (last) await finish(c);
-	else schedule();
+	schedule();
 }
 
-/** Every page is known: build the library index and record the result. */
-async function finish(c: Current) {
+const finishing = new Map<string, Promise<void>>();
+
+/**
+ * Every page is known: build the library index and record the result. Runs to the end
+ * even if the document is closed meanwhile (its text is complete in memory), and only
+ * once at a time per document.
+ */
+async function finish(c: Current): Promise<void> {
+	let p = finishing.get(c.hash);
+	if (!p) {
+		p = buildIndex(c).finally(() => finishing.delete(c.hash));
+		finishing.set(c.hash, p);
+	}
+	await p;
+	// Every caller reports and cleans up its own state, even when it shared the build.
+	if (live(c)) progress(c);
+	if (c.background && bg === c) closeBackground();
+}
+
+async function buildIndex(c: Current) {
 	const terms = new Map<string, Set<number>>();
 	for (let p = 0; p < c.doc.pageCount; p++) {
+		// Let searches and page requests in between chunks.
+		if (p % 25 === 24) await new Promise((r) => setTimeout(r, 0));
 		const t = c.doc.pageText(p);
 		if (!t) continue;
 		for (const w of tokenize(t.lower)) {
@@ -160,19 +236,39 @@ async function finish(c: Current) {
 	}
 	const records: IndexRecord[] = [];
 	for (const [term, pages] of terms) records.push({ hash: c.hash, term, pages: Uint32Array.from([...pages].sort((a, b) => a - b)) });
-	await putIndex(c.hash, records);
+	// In batches, yielding between them: one transaction of ~20,000 puts would hold the
+	// worker for tens of milliseconds. textDone is set last, so an interrupted build
+	// simply runs again next time. Nothing is cleared first: records are keyed by
+	// (hash, term) and a document's text never changes (the hash is its content), so a
+	// rebuild only overwrites, and a search meanwhile never sees a partial index.
+	for (let i = 0; i < records.length; i += 2000) {
+		await putIndexRecords(records.slice(i, i + 2000));
+		await new Promise((r) => setTimeout(r, 0));
+	}
 	await updateDoc(c.hash, { textDone: true, textless: c.textless });
-	if (cur === c) progress(c);
+}
+
+function sendHits(id: number, hits: Hit[], complete: boolean) {
+	const packed = packHits(hits);
+	post({ t: 'hits', id, packed, complete }, [packed.buffer]);
 }
 
 function runSearch(m: Extract<ToText, { t: 'search' }>, partial: boolean) {
 	const c = cur;
 	if (!c) return;
 	try {
-		const hits = c.doc.search(m.query, { regex: m.regex, from: m.from, to: m.to });
-		const complete = !partial && c.todo.length === 0;
-		post({ t: 'hits', id: m.id, hits, complete });
-		c.search = complete ? null : m;
+		const opts = { regex: m.regex, from: m.from, to: m.to };
+		if (m.near !== undefined) {
+			// The nearest match first, so it shows while the rest are collected.
+			const from = Math.max(m.near, m.from ?? 0);
+			const first = c.doc.search(m.query, { ...opts, from, limit: 1 });
+			const nearest = first.length ? first : c.doc.search(m.query, { ...opts, limit: 1 });
+			if (nearest.length) sendHits(m.id, nearest, false);
+		}
+		const hits = c.doc.search(m.query, opts);
+		const complete = !partial && c.todo.length === 0 && !c.loading;
+		sendHits(m.id, hits, complete);
+		c.search = complete ? null : { ...m, near: undefined };
 	} catch (e) {
 		c.search = null;
 		post({ t: 'error', id: m.id, message: e instanceof SearchError ? e.message : String(e) });
@@ -232,7 +328,11 @@ async function library(id: number, query: string) {
 async function handle(m: ToText) {
 	switch (m.t) {
 		case 'open':
-			return open(m);
+		case 'background':
+			// Not awaited: loading stored text takes a while for a big book, and searches and
+			// page requests must not wait behind it (they see the new document at once).
+			void open(m).catch((e) => console.error('text open failed', e));
+			return;
 		case 'close':
 			return close();
 		case 'page': {
@@ -245,7 +345,7 @@ async function handle(m: ToText) {
 			const c = cur;
 			if (!c) return post({ t: 'error', id: m.id, message: 'no document' });
 			// Unextracted pages go first, so the search completes as soon as possible.
-			return runSearch(m, c.todo.length > 0);
+			return runSearch(m, c.todo.length > 0 || c.loading);
 		}
 		case 'cancel':
 			if (cur?.search?.id === m.id) cur.search = null;
@@ -254,6 +354,7 @@ async function handle(m: ToText) {
 			return library(m.id, m.query);
 		case 'forget':
 			if (cur?.hash === m.hash) close();
+			if (bg?.hash === m.hash) closeBackground();
 			return;
 	}
 }
@@ -283,6 +384,7 @@ self.onmessage = (ev: MessageEvent<ToText>) => {
 	if (m.t === 'init') {
 		ready = loadMupdf(m.wasmUrl).then((mu) => {
 			engine = new MupdfEngine(mu);
+			bgEngine = new MupdfEngine(mu);
 			post({ t: 'ready' });
 		});
 		return;

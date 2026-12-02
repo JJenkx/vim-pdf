@@ -1,5 +1,5 @@
 import type { DocInfo, LinkInfo, RenderRequest } from '../engine/types';
-import type { Hit } from '../text/doctext';
+import type { Box } from '../viewer/margins';
 
 export type ToRender =
 	| { t: 'init'; wasmUrl: string }
@@ -21,7 +21,8 @@ export type FromRender =
 	| { t: 'ready' }
 	| { t: 'opened'; id: number; ok: true; info?: DocInfo }
 	| { t: 'opened'; id: number; ok: false; reason: 'password' | 'error' | 'missing'; message?: string }
-	| { t: 'rendered'; id: number; bitmap: ImageBitmap; ms: number }
+	/** `box`: the content box in pixels, measured for previews (null: blank page). */
+	| { t: 'rendered'; id: number; bitmap: ImageBitmap; ms: number; box?: Box | null }
 	| { t: 'links'; id: number; links: LinkInfo[] }
 	| { t: 'error'; id: number; message: string }
 
@@ -51,17 +52,31 @@ export interface LibraryNoteHit {
 export type ToText =
 	| { t: 'init'; wasmUrl: string }
 	| { t: 'open'; hash: string; password?: string; pageCount: number; start: number }
+	/** Read another library document's text when the open one is done. */
+	| { t: 'background'; hash: string; password?: string; pageCount: number; start: number }
 	| { t: 'close' }
 	| { t: 'page'; id: number; page: number }
-	| { t: 'search'; id: number; query: string; regex: boolean; from?: number; to?: number }
+	/** `near`: send the first match at or after this page at once, then all of them. */
+	| { t: 'search'; id: number; query: string; regex: boolean; from?: number; to?: number; near?: number }
 	| { t: 'cancel'; id: number }
 	| { t: 'library'; id: number; query: string }
 	| { t: 'forget'; hash: string };
 
 export type FromText =
 	| { t: 'ready' }
-	| { t: 'progress'; hash: string; known: number; total: number; done: boolean; textless: number }
+	| {
+			t: 'progress';
+			hash: string;
+			known: number;
+			total: number;
+			done: boolean;
+			textless: number;
+			background: boolean;
+			/** The document couldn't be opened (missing file, wrong password). */
+			failed: boolean;
+	  }
 	| { t: 'page'; id: number; page: number; text: string; boxes: Float32Array }
-	| { t: 'hits'; id: number; hits: Hit[]; complete: boolean }
+	/** Matches as (page, start, end) triples, transferred rather than copied. */
+	| { t: 'hits'; id: number; packed: Int32Array; complete: boolean }
 	| { t: 'library'; id: number; docs: LibraryHit[]; notes: LibraryNoteHit[]; ms: number }
 	| { t: 'error'; id: number; message: string };

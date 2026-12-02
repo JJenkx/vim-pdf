@@ -141,3 +141,20 @@ export function firstAfter(hits: Hit[], page: number, char = 0): number {
 	}
 	return hits.length ? 0 : -1;
 }
+
+/** Hits as (page, start, end) triples, cheap to send between threads. */
+export function packHits(hits: Hit[]): Int32Array {
+	const out = new Int32Array(hits.length * 3);
+	hits.forEach((h, i) => {
+		out[i * 3] = h.page;
+		out[i * 3 + 1] = h.start;
+		out[i * 3 + 2] = h.end;
+	});
+	return out;
+}
+
+export function unpackHits(p: Int32Array): Hit[] {
+	const out: Hit[] = new Array(p.length / 3);
+	for (let i = 0; i < out.length; i++) out[i] = { page: p[i * 3], start: p[i * 3 + 1], end: p[i * 3 + 2] };
+	return out;
+}
